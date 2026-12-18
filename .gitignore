@@ -1,5 +1,6 @@
-# Read-only reference desktop app — NEVER commit or bundle
+# Read-only reference desktop app & raw brand kit — NEVER commit or bundle
 StudyNexus-main/
+StudyNexus-Brand-Kit/
 
 # Node / dependencies
 node_modules/
