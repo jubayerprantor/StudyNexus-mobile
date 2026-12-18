@@ -1,0 +1,34 @@
+# Read-only reference desktop app — NEVER commit or bundle
+StudyNexus-main/
+
+# Node / dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native builds
+android/
+ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Metro / logs / temp
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env*.local
