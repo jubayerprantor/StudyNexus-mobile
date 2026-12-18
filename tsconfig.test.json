@@ -5,6 +5,9 @@
   },
   "include": [
     "src/core/**/*.ts",
+    "src/db/**/*.test.ts",
+    "src/db/migrations.ts",
+    "src/db/constants.ts",
     "vitest.config.mts"
   ],
   "exclude": [

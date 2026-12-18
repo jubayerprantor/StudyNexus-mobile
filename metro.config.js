@@ -16,4 +16,9 @@ if (Array.isArray(existingBlockList)) {
   config.resolver.blockList = referenceBlockList;
 }
 
+// Support expo-sqlite wa-sqlite.wasm when previewing on web.
+if (!config.resolver.assetExts.includes('wasm')) {
+  config.resolver.assetExts.push('wasm');
+}
+
 module.exports = config;

@@ -56,7 +56,7 @@
   1. `npx tsc --noEmit` exits 0 with zero errors.
   2. Unit/golden tests (`npm test`) pass 100%.
   3. Confirm `StudyNexus-main/` has zero modified files (`git status` inside `StudyNexus-main/` or check untouched).
-  4. Make a clean git commit in `StudyNexus-mobile/` (never committing `StudyNexus-main/`).
+  4. **No automatic git commits or pushes:** Never run `git commit` or `git push` on your own. Stop after verification passes and let me review and commit manually (or wait until I explicitly ask you to commit).
 
 ### Feature Port Order (1-by-1)
 - **Step 0 — Workspace & Guardrails:** Scaffold Expo (TypeScript + Expo Router), configure `.gitignore`, `tsconfig.json`, `metro.config.js` `blockList`, install core deps, set up test runner, verify clean boot.

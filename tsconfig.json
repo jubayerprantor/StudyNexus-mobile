@@ -22,6 +22,7 @@
     "StudyNexus-main",
     "StudyNexus-Brand-Kit",
     "src/core/__tests__",
+    "src/db/__tests__",
     "**/*.test.ts"
   ]
 }
