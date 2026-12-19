@@ -17,16 +17,12 @@ permissions:
 jobs:
   build-android-apk:
     runs-on: ubuntu-latest
+    env:
+      CI: 'true'
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -34,22 +30,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle cache
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
 
-      - name: TypeScript check
-        run: npm run typecheck
-
-      - name: Run unit & golden tests
-        run: npm test
-
-      - name: Prebuild Android project
-        env:
-          EXPO_PUBLIC_GDRIVE_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GDRIVE_CLIENT_ID }}
-        run: npx expo prebuild --platform android --clean
+      - name: Run :core JVM unit & golden tests
+        run: ./gradlew :core:test --no-daemon
 
       - name: Resolve release tag & prerelease flag
         id: meta
@@ -73,28 +61,16 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          GRADLE_SIGNING_ARGS=()
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" ]]; then
-            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > android/app/release.keystore
-            GRADLE_SIGNING_ARGS=(
-              "-Pandroid.injected.signing.store.file=${GITHUB_WORKSPACE}/android/app/release.keystore"
-              "-Pandroid.injected.signing.store.password=${ANDROID_KEYSTORE_PASSWORD}"
-              "-Pandroid.injected.signing.key.alias=${ANDROID_KEY_ALIAS}"
-              "-Pandroid.injected.signing.key.password=${ANDROID_KEY_PASSWORD}"
-            )
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > app/release.keystore
+            export ANDROID_KEYSTORE_PATH="${GITHUB_WORKSPACE}/app/release.keystore"
           else
-            echo "ANDROID_KEYSTORE_BASE64 not set; building with default Gradle signing config."
+            echo "ANDROID_KEYSTORE_BASE64 not set; building unsigned/default release APK."
           fi
 
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleRelease \
-            --build-cache \
-            -PreactNativeArchitectures=arm64-v8a \
-            "${GRADLE_SIGNING_ARGS[@]}"
-          cd ..
+          ./gradlew :app:assembleRelease --no-daemon
 
-          APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [[ -z "${APK_SRC}" ]]; then
             echo "No release APK found!"
             exit 1

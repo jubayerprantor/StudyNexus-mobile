@@ -1,0 +1,152 @@
+package com.studynexus.core.timer
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+@Serializable
+private data class TimerFixture(
+    val durationCases: List<DurationCase>,
+    val transitionCases: List<TransitionCase>,
+)
+
+@Serializable
+private data class DurationCase(
+    val seconds: Long,
+    val expectedMinutes: Int? = null,
+)
+
+@Serializable
+private data class TransitionCase(
+    val name: String,
+    val config: FixtureConfig,
+    val actions: List<FixtureAction>,
+    val expectedIntermediate: FixtureExpected? = null,
+    val followUpActions: List<FixtureAction> = emptyList(),
+    val expected: FixtureExpected,
+)
+
+@Serializable
+private data class FixtureConfig(
+    val mode: String,
+    val focusDurationSecs: Int,
+    val breakDurationSecs: Int,
+    val autoStartNextPomodoro: Boolean,
+)
+
+@Serializable
+private data class FixtureAction(
+    val type: String,
+    val nowMs: Long? = null,
+    val mins: Int? = null,
+)
+
+@Serializable
+private data class FixtureExpected(
+    val phase: String,
+    val isRunning: Boolean,
+    val loggedMinutes: Int? = null,
+    val interruptions: Int? = null,
+    val remainingSecs: Int? = null,
+    val accumulatedFocusSecs: Int? = null,
+)
+
+class TimerEngineTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun loadFixture(): TimerFixture {
+        val stream = javaClass.classLoader.getResourceAsStream("fixtures/timer.json")
+            ?: error("Missing fixtures/timer.json")
+        return json.decodeFromString(stream.bufferedReader().readText())
+    }
+
+    private fun parseMode(raw: String): TimerMode = when (raw) {
+        "focus" -> TimerMode.FOCUS
+        "pomodoro" -> TimerMode.POMODORO
+        "continuous" -> TimerMode.CONTINUOUS
+        else -> error("Unknown mode $raw")
+    }
+
+    private fun phaseName(phase: TimerPhase): String = when (phase) {
+        TimerPhase.IDLE -> "idle"
+        TimerPhase.FOCUS -> "focus"
+        TimerPhase.BREAK -> "break"
+    }
+
+    private fun applyActions(
+        initialState: TimerState,
+        cfg: TimerConfig,
+        actions: List<FixtureAction>,
+    ): Pair<TimerState, SessionSummary?> {
+        var state = initialState
+        var lastSummary: SessionSummary? = null
+        for (action in actions) {
+            when (action.type) {
+                "start" -> state = TimerEngine.start(state, action.nowMs ?: 0L)
+                "pause" -> {
+                    val res = TimerEngine.pause(state, action.nowMs ?: 0L)
+                    state = res.state
+                    if (res.completedSession != null) lastSummary = res.completedSession
+                }
+                "advance" -> {
+                    val res = TimerEngine.advance(state, action.nowMs ?: 0L)
+                    state = res.state
+                    if (res.completedSession != null) lastSummary = res.completedSession
+                }
+                "stop" -> {
+                    val res = TimerEngine.stopAndLog(state, action.nowMs ?: 0L)
+                    state = res.state
+                    if (res.completedSession != null) lastSummary = res.completedSession
+                }
+                "add_time" -> state = TimerEngine.addMinutes(state, action.mins ?: 0)
+                "reset" -> state = TimerEngine.reset(cfg)
+            }
+        }
+        return state to lastSummary
+    }
+
+    private fun assertMatches(label: String, expected: FixtureExpected, state: TimerState, summary: SessionSummary?) {
+        assertEquals(expected.phase, phaseName(state.phase), label)
+        assertEquals(expected.isRunning, state.isRunning, label)
+        expected.interruptions?.let { assertEquals(it, summary?.interruptions ?: state.interruptions, label) }
+        expected.remainingSecs?.let { assertEquals(it, state.remainingSecs, label) }
+        expected.accumulatedFocusSecs?.let {
+            assertEquals(it, (state.sessionFocusMs / 1000L).toInt(), label)
+        }
+        if (expected.loggedMinutes != null || expected.phase == "idle") {
+            assertEquals(expected.loggedMinutes, summary?.loggedMinutes, label)
+        }
+    }
+
+    @Test
+    fun `matches golden duration rounding cases`() {
+        val fixture = loadFixture()
+        for (case in fixture.durationCases) {
+            assertEquals(
+                case.expectedMinutes,
+                TimerEngine.durationSecondsToMinutes(case.seconds),
+                "seconds=${case.seconds}",
+            )
+        }
+    }
+
+    @Test
+    fun `matches golden state transition cases`() {
+        val fixture = loadFixture()
+        for (case in fixture.transitionCases) {
+            val cfg = TimerConfig(
+                mode = parseMode(case.config.mode),
+                focusDurationSecs = case.config.focusDurationSecs,
+                breakDurationSecs = case.config.breakDurationSecs,
+                autoStartNextPomodoro = case.config.autoStartNextPomodoro,
+            )
+            val (midState, midSummary) = applyActions(TimerEngine.reset(cfg), cfg, case.actions)
+            case.expectedIntermediate?.let {
+                assertMatches("${case.name} (intermediate)", it, midState, midSummary)
+            }
+            val (finalState, finalSummary) = applyActions(midState, cfg, case.followUpActions)
+            assertMatches(case.name, case.expected, finalState, finalSummary ?: midSummary)
+        }
+    }
+}

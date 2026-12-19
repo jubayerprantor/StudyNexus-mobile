@@ -1,35 +1,35 @@
-# Read-only reference desktop app & raw brand kit — NEVER commit or bundle
+# Read-only reference desktop app, brand kit & archived Expo build — NEVER commit
 StudyNexus-main/
 StudyNexus-Brand-Kit/
+old/
 
-# Node / dependencies
-node_modules/
+# Gradle & Android build outputs
+.gradle/
+build/
+**/build/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
 
-# Expo
-.expo/
-dist/
-web-build/
-expo-env.d.ts
-
-# Native builds
-android/
-ios/
+# Local config & signing secrets
+local.properties
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
-*.mobileprovision
-*.orig.*
+.env
+.env*.local
 
-# Metro / logs / temp
-.metro-health-check*
-npm-debug.*
-yarn-debug.*
-yarn-error.*
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+.cxx/
+captures/
 
-# OS / editors
+# OS / logs
 .DS_Store
 Thumbs.db
 *.log
-.env
-.env*.local
