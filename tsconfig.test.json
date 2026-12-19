@@ -8,6 +8,10 @@
     "src/db/**/*.test.ts",
     "src/db/migrations.ts",
     "src/db/constants.ts",
+    "src/utils/format.ts",
+    "src/utils/studySheet.ts",
+    "src/utils/logsExport.ts",
+    "src/utils/__tests__/*.test.ts",
     "vitest.config.mts"
   ],
   "exclude": [

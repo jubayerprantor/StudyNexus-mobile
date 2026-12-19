@@ -54,4 +54,30 @@ describe('parser golden fixtures', () => {
       { title: 'Borrowing rules', done: true },
     ]);
   });
+
+  it('strips trailing semicolons from both plain and checkbox semicolon-separated topics', () => {
+    const mdPlain = `
+| Day | Milestone | Objective | Topics | Duration |
+| --- | --- | --- | --- | --- |
+| 1 | Python Core | Learn fundamentals | Functions; OOP; Virtual Environments | 4 |
+`;
+    const plainParsed = parseMarkdownTable(mdPlain);
+    expect(plainParsed[0].topics.map((t) => t.title)).toEqual([
+      'Functions',
+      'OOP',
+      'Virtual Environments',
+    ]);
+
+    const mdCheckbox = `
+| Day | Milestone | Objective | Topics | Duration |
+| --- | --- | --- | --- | --- |
+| 1 | Python Core | Learn fundamentals | [ ] Functions; [x] OOP; [ ] Virtual Environments; | 4 |
+`;
+    const checkboxParsed = parseMarkdownTable(mdCheckbox);
+    expect(checkboxParsed[0].topics).toEqual([
+      { title: 'Functions', done: false },
+      { title: 'OOP', done: true },
+      { title: 'Virtual Environments', done: false },
+    ]);
+  });
 });

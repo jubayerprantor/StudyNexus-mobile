@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { ThemeProvider, useTheme } from '../theme';
+import { TimerProvider } from '../timer/TimerProvider';
 
 function RootNavigator() {
   const { isDark, tokens } = useTheme();
@@ -18,6 +19,7 @@ function RootNavigator() {
           contentStyle: { backgroundColor: tokens.canvasBg },
         }}>
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="roadmap/[id]" options={{ headerShown: false }} />
       </Stack>
     </>
   );
@@ -28,7 +30,9 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ThemeProvider>
         <DatabaseProvider>
-          <RootNavigator />
+          <TimerProvider>
+            <RootNavigator />
+          </TimerProvider>
         </DatabaseProvider>
       </ThemeProvider>
     </SafeAreaProvider>

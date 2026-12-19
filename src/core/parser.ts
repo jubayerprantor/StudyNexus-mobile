@@ -179,7 +179,7 @@ function extractTopicStrings(taskCell: string): string[] {
   }
 
   return splitTopicDelimiters(clean)
-    .map((s) => s.trim())
+    .map((s) => s.trim().replace(/[;\s]+$/, '').trim())
     .filter((s) => Array.from(s).length > 2);
 }
 
@@ -199,7 +199,10 @@ function extractCheckboxMatches(input: string): string[] {
         end += 1;
       }
       if (end > i + 3) {
-        matches.push(input.slice(i, end).trim());
+        const match = input.slice(i, end).trim().replace(/[;\s]+$/, '').trim();
+        if (match.length > 3) {
+          matches.push(match);
+        }
       }
       i = end;
     } else {
