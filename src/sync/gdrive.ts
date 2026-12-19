@@ -87,7 +87,7 @@ async function getValidAccessToken(): Promise<string> {
 /** Runs OAuth 2.0 PKCE flow in a Development Build to connect `drive.appdata`. */
 export async function connectGoogleDrive(): Promise<void> {
   if (Platform.OS === 'web') {
-    throw new Error('Google Drive sync requires a native Expo Development Build (Android/iOS).');
+    throw new Error('Google Drive sync requires an Android Development or Release Build.');
   }
   const clientId = getGdriveClientId();
   if (!clientId) {

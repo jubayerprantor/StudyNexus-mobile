@@ -1,16 +1,12 @@
 {
   "expo": {
     "name": "StudyNexus",
-    "slug": "studynexus",
+    "slug": "studynexus-mobile",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "studynexus",
     "userInterfaceStyle": "automatic",
-    "ios": {
-      "bundleIdentifier": "com.studynexus.mobile",
-      "icon": "./assets/expo.icon"
-    },
     "android": {
       "package": "com.studynexus.mobile",
       "adaptiveIcon": {
@@ -59,17 +55,6 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    },
-    "extra": {
-      "router": {
-        "asyncRoutes": {
-          "web": true
-        }
-      },
-      "eas": {
-        "projectId": "ee4e1452-fc51-4088-af39-a75f68a14f2b"
-      }
-    },
-    "owner": "studynexus"
+    }
   }
 }

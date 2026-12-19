@@ -70,7 +70,7 @@ const INLINE_PATTERN =
 
 /**
  * Pure React Native offline Markdown + prettified LaTeX math renderer.
- * Zero WebView overhead and works identically on Android, iOS, and web.
+ * Zero WebView overhead and works identically on Android and web.
  */
 export function MarkdownMath({ content }: MarkdownMathProps) {
   const { tokens } = useTheme();

@@ -27,6 +27,7 @@ import {
   updateRoadmap,
   type RoadmapSummary,
 } from '../../db/repos';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
 import { TABULAR_NUMS, useTheme } from '../../theme';
 
 function hapticTap() {
@@ -36,6 +37,7 @@ function hapticTap() {
 
 export default function RoadmapsScreen() {
   const { tokens } = useTheme();
+  const { isTablet } = useResponsiveLayout();
   const { db, ready } = useDatabase();
   const router = useRouter();
 
@@ -238,23 +240,25 @@ export default function RoadmapsScreen() {
           </Text>
         </View>
       ) : (
-        roadmaps.map((rm) => {
-          const pct =
-            rm.totalTopics > 0 ? Math.round((rm.completedTopics / rm.totalTopics) * 100) : 0;
-          return (
-            <Pressable
-              key={rm.id}
-              onPress={() =>
-                router.push({ pathname: '/roadmap/[id]', params: { id: rm.id } })
-              }
-              style={({ pressed }) => [
-                styles.card,
-                {
-                  backgroundColor: pressed ? tokens.surfaceHover : tokens.surface,
-                  borderColor: tokens.border,
-                  borderRadius: tokens.radiusLg,
-                },
-              ]}>
+        <View style={isTablet ? styles.tabletGrid : styles.listCol}>
+          {roadmaps.map((rm) => {
+            const pct =
+              rm.totalTopics > 0 ? Math.round((rm.completedTopics / rm.totalTopics) * 100) : 0;
+            return (
+              <Pressable
+                key={rm.id}
+                onPress={() =>
+                  router.push({ pathname: '/roadmap/[id]', params: { id: rm.id } })
+                }
+                style={({ pressed }) => [
+                  styles.card,
+                  isTablet ? styles.tabletCard : null,
+                  {
+                    backgroundColor: pressed ? tokens.surfaceHover : tokens.surface,
+                    borderColor: tokens.border,
+                    borderRadius: tokens.radiusLg,
+                  },
+                ]}>
               <View style={styles.cardHeader}>
                 <View style={styles.titleRow}>
                   <View style={[styles.swatchDot, { backgroundColor: rm.color }]} />
@@ -316,8 +320,9 @@ export default function RoadmapsScreen() {
                 </Text>
               </View>
             </Pressable>
-          );
-        })
+            );
+          })}
+        </View>
       )}
 
       {/* + New Roadmap Modal */}
@@ -564,6 +569,9 @@ const styles = StyleSheet.create({
   emptyCard: { borderWidth: 1, padding: 18, gap: 6 },
   emptyTitle: { fontSize: 16, fontWeight: '600' },
   emptyBody: { fontSize: 13, lineHeight: 19 },
+  listCol: { gap: 12 },
+  tabletGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  tabletCard: { width: '48%', flexGrow: 1 },
   card: { borderWidth: 1, padding: 14, gap: 10 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   titleRow: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },

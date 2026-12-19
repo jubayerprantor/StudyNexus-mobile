@@ -27,6 +27,7 @@ import {
   type TodayOverview,
 } from '../../db/repos';
 import { useDelayedDelete } from '../../hooks/useDelayedDelete';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
 import { TABULAR_NUMS, useTheme } from '../../theme';
 import { useTimer } from '../../timer/TimerProvider';
 
@@ -37,6 +38,7 @@ interface ToastState {
 
 export default function TodayScreen() {
   const { tokens } = useTheme();
+  const { isTablet } = useResponsiveLayout();
   const { db, ready } = useDatabase();
   const { sessionVersion, focusTopic } = useTimer();
 
@@ -252,7 +254,8 @@ export default function TodayScreen() {
       <ScreenShell
         title="StudyNexus"
         subtitle={overview?.dateLabel ?? 'Today'}
-        showBrand>
+        showBrand
+        maxWidth={1160}>
         {/* Greeting + 12h quote + streak/today strip */}
         <View style={styles.heroBlock}>
           <Text style={[styles.greeting, { color: tokens.textPrimary }]}>{greetingText}</Text>
@@ -303,36 +306,75 @@ export default function TodayScreen() {
           ) : null}
         </View>
 
-        <FocusTimerCard onOpenSanctuary={() => setSanctuaryOpen(true)} />
-
-        {overview ? (
+        {isTablet ? (
+          <View style={styles.tabletGrid}>
+            <View style={styles.tabletLeft}>
+              <FocusTimerCard onOpenSanctuary={() => setSanctuaryOpen(true)} />
+              {overview ? (
+                <ThisWeekCard
+                  weekDays={overview.weekDays}
+                  weekTotalMinutes={overview.weekTotalMinutes}
+                  dailyGoalMinutes={overview.dailyGoalMinutes}
+                />
+              ) : null}
+            </View>
+            <View style={styles.tabletRight}>
+              {overview ? (
+                <TodaysPlanCard
+                  todayDate={overview.todayDate}
+                  schedules={overview.schedules}
+                  icsEvents={overview.icsEvents}
+                  oneOffs={overview.oneOffs}
+                  topics={overview.topics}
+                  hiddenTaskIds={hiddenTaskIds}
+                  onAddTask={handleAddTask}
+                  onUpdateTask={handleUpdateTask}
+                  onToggleTask={handleToggleTask}
+                  onDeleteTask={handleDeleteTask}
+                  onMoveTaskTomorrow={handleMoveTaskTomorrow}
+                  onMoveUnfinishedTomorrow={handleMoveUnfinishedTomorrow}
+                  onClearCompleted={handleClearCompleted}
+                  onToggleSchedule={handleToggleSchedule}
+                  onToggleTopic={handleToggleTopic}
+                  onFocusTopic={handleFocusTopic}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : (
           <>
-            <ThisWeekCard
-              weekDays={overview.weekDays}
-              weekTotalMinutes={overview.weekTotalMinutes}
-              dailyGoalMinutes={overview.dailyGoalMinutes}
-            />
+            <FocusTimerCard onOpenSanctuary={() => setSanctuaryOpen(true)} />
 
-            <TodaysPlanCard
-              todayDate={overview.todayDate}
-              schedules={overview.schedules}
-              icsEvents={overview.icsEvents}
-              oneOffs={overview.oneOffs}
-              topics={overview.topics}
-              hiddenTaskIds={hiddenTaskIds}
-              onAddTask={handleAddTask}
-              onUpdateTask={handleUpdateTask}
-              onToggleTask={handleToggleTask}
-              onDeleteTask={handleDeleteTask}
-              onMoveTaskTomorrow={handleMoveTaskTomorrow}
-              onMoveUnfinishedTomorrow={handleMoveUnfinishedTomorrow}
-              onClearCompleted={handleClearCompleted}
-              onToggleSchedule={handleToggleSchedule}
-              onToggleTopic={handleToggleTopic}
-              onFocusTopic={handleFocusTopic}
-            />
+            {overview ? (
+              <>
+                <ThisWeekCard
+                  weekDays={overview.weekDays}
+                  weekTotalMinutes={overview.weekTotalMinutes}
+                  dailyGoalMinutes={overview.dailyGoalMinutes}
+                />
+
+                <TodaysPlanCard
+                  todayDate={overview.todayDate}
+                  schedules={overview.schedules}
+                  icsEvents={overview.icsEvents}
+                  oneOffs={overview.oneOffs}
+                  topics={overview.topics}
+                  hiddenTaskIds={hiddenTaskIds}
+                  onAddTask={handleAddTask}
+                  onUpdateTask={handleUpdateTask}
+                  onToggleTask={handleToggleTask}
+                  onDeleteTask={handleDeleteTask}
+                  onMoveTaskTomorrow={handleMoveTaskTomorrow}
+                  onMoveUnfinishedTomorrow={handleMoveUnfinishedTomorrow}
+                  onClearCompleted={handleClearCompleted}
+                  onToggleSchedule={handleToggleSchedule}
+                  onToggleTopic={handleToggleTopic}
+                  onFocusTopic={handleFocusTopic}
+                />
+              </>
+            ) : null}
           </>
-        ) : null}
+        )}
 
         <View style={styles.bottomSpacer} />
       </ScreenShell>
@@ -396,5 +438,18 @@ const styles = StyleSheet.create({
   },
   bottomSpacer: {
     height: 24,
+  },
+  tabletGrid: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 16,
+  },
+  tabletLeft: {
+    flex: 1,
+    gap: 12,
+  },
+  tabletRight: {
+    flex: 1.05,
+    gap: 12,
   },
 });

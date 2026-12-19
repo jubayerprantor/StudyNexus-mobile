@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Moon, Sun } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
 import { useTheme } from '../theme';
 import { BrandMark } from './BrandMark';
 
@@ -10,12 +11,20 @@ interface ScreenShellProps {
   title: string;
   subtitle?: string;
   showBrand?: boolean;
+  maxWidth?: number;
   children?: React.ReactNode;
 }
 
 /** Shared flat matte architectural screen frame with safe-area padding and theme toggle. */
-export function ScreenShell({ title, subtitle, showBrand = false, children }: ScreenShellProps) {
+export function ScreenShell({
+  title,
+  subtitle,
+  showBrand = false,
+  maxWidth = 960,
+  children,
+}: ScreenShellProps) {
   const { tokens, isDark, toggleTheme } = useTheme();
+  const { isTablet } = useResponsiveLayout();
 
   return (
     <SafeAreaView
@@ -57,7 +66,10 @@ export function ScreenShell({ title, subtitle, showBrand = false, children }: Sc
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          isTablet ? { maxWidth, alignSelf: 'center', width: '100%' } : null,
+        ]}
         showsVerticalScrollIndicator={false}>
         {children}
       </ScrollView>

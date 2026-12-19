@@ -34,6 +34,7 @@ import {
   type SessionRecord,
 } from '../../db/repos';
 import { useDelayedDelete } from '../../hooks/useDelayedDelete';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
 import { TABULAR_NUMS, useTheme } from '../../theme';
 import { useTimer } from '../../timer/TimerProvider';
 import { sessionsToCsv, sessionsToMarkdown } from '../../utils/logsExport';
@@ -53,6 +54,7 @@ interface ToastState {
 
 export default function AnalyticsScreen() {
   const { tokens } = useTheme();
+  const { isTablet } = useResponsiveLayout();
   const { db, ready } = useDatabase();
   const { sessionVersion, notifySessionChanged } = useTimer();
   const router = useRouter();
@@ -372,23 +374,26 @@ export default function AnalyticsScreen() {
         {/* ANALYTICS VIEW */}
         {tab === 'analytics' && overview ? (
           <>
-            {/* 2x2 KPI strip */}
+            {/* 2x2 KPI strip on phone, 4-column on tablet */}
             <View style={styles.kpiGrid}>
-              <KpiCell label="TOTAL TIME" value={formatDuration(overview.totalMinutes)} />
+              <KpiCell label="TOTAL TIME" value={formatDuration(overview.totalMinutes)} isTablet={isTablet} />
               <KpiCell
                 label="STREAK"
                 value={`${overview.displayStreak}d`}
                 sub={`Best ${overview.longestStreak}d`}
+                isTablet={isTablet}
               />
               <KpiCell
                 label="30D CONSISTENCY"
                 value={`${overview.consistency30dPct}%`}
                 sub={`${overview.activeDaysLast30}/30 active`}
+                isTablet={isTablet}
               />
               <KpiCell
                 label="FREEZES BANKED"
                 value={`${overview.freezesBanked}/${overview.maxFreezes}`}
                 sub={overview.daysUntilNextFreeze > 0 ? `Next in ${overview.daysUntilNextFreeze}d` : 'At cap'}
+                isTablet={isTablet}
               />
             </View>
 
@@ -1072,12 +1077,23 @@ export default function AnalyticsScreen() {
   );
 }
 
-function KpiCell({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function KpiCell({
+  label,
+  value,
+  sub,
+  isTablet,
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  isTablet: boolean;
+}) {
   const { tokens } = useTheme();
   return (
     <View
       style={[
         styles.kpiCell,
+        isTablet ? styles.kpiCellTablet : null,
         {
           backgroundColor: tokens.surface,
           borderColor: tokens.border,
@@ -1128,6 +1144,7 @@ const styles = StyleSheet.create({
   segText: { fontSize: 13 },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   kpiCell: { width: '48%', flexGrow: 1, borderWidth: 1, padding: 14, gap: 3 },
+  kpiCellTablet: { width: '23%' },
   kpiLabel: { fontSize: 10, fontWeight: '600', letterSpacing: 0.7 },
   kpiValue: { fontSize: 20, fontWeight: '600' },
   kpiSub: { fontSize: 11 },

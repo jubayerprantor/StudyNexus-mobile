@@ -5,7 +5,7 @@
 
 import { createAudioPlayer } from 'expo-audio';
 
-const CHIME_ASSET = require('../../assets/audio/chime.wav');
+const CHIME_ASSET = require('../../assets/sounds/chime.wav');
 
 export function playCompletionChime(): void {
   try {
