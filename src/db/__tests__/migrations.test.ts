@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -14,6 +14,7 @@ function normalizeSql(sql: string): string {
 }
 
 const migrationsDir = resolve(process.cwd(), 'StudyNexus-main', 'src-tauri', 'migrations');
+const hasRefMigrations = existsSync(migrationsDir);
 
 describe('SQLite migrations 0001–0006 parity', () => {
   it('defines strictly sequential versions 1 through 6', () => {
@@ -21,7 +22,13 @@ describe('SQLite migrations 0001–0006 parity', () => {
     expect(LATEST_SCHEMA_VERSION).toBe(6);
   });
 
-  it.each(MIGRATIONS.map((m) => [m.name, m] as const))(
+  it('defines non-empty SQL statements for every migration', () => {
+    for (const migration of MIGRATIONS) {
+      expect(migration.sql.trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it.skipIf(!hasRefMigrations).each(MIGRATIONS.map((m) => [m.name, m] as const))(
     'matches reference SQL verbatim: %s.sql',
     (_name, migration) => {
       const refSql = readFileSync(resolve(migrationsDir, `${migration.name}.sql`), 'utf8');

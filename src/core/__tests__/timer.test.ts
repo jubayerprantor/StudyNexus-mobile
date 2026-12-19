@@ -56,15 +56,7 @@ interface TimerFixture {
   }>;
 }
 
-const fixturePath = resolve(
-  process.cwd(),
-  'StudyNexus-main',
-  'crates',
-  'core',
-  'tests',
-  'fixtures',
-  'timer.json',
-);
+const fixturePath = resolve(__dirname, 'fixtures', 'timer.json');
 const fixture: TimerFixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 function runActions(

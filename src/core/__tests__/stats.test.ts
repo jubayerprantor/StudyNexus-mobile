@@ -22,15 +22,7 @@ interface StatsFixture {
   }>;
 }
 
-const fixturePath = resolve(
-  process.cwd(),
-  'StudyNexus-main',
-  'crates',
-  'core',
-  'tests',
-  'fixtures',
-  'stats.json',
-);
+const fixturePath = resolve(__dirname, 'fixtures', 'stats.json');
 const fixture: StatsFixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 describe('stats golden fixtures', () => {

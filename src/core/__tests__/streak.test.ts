@@ -32,15 +32,7 @@ interface StreakFixture {
   }>;
 }
 
-const fixturePath = resolve(
-  process.cwd(),
-  'StudyNexus-main',
-  'crates',
-  'core',
-  'tests',
-  'fixtures',
-  'streak.json',
-);
+const fixturePath = resolve(__dirname, 'fixtures', 'streak.json');
 const fixture: StreakFixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 describe('streak golden fixtures', () => {

@@ -8,15 +8,7 @@ interface QuotesFixture {
   quotes: Array<{ q: string; a: string }>;
 }
 
-const fixturePath = resolve(
-  process.cwd(),
-  'StudyNexus-main',
-  'crates',
-  'core',
-  'tests',
-  'fixtures',
-  'quotes.json',
-);
+const fixturePath = resolve(__dirname, 'fixtures', 'quotes.json');
 const fixture: QuotesFixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 describe('quotes golden fixtures', () => {

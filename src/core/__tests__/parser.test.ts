@@ -24,15 +24,7 @@ interface ParserFixture {
   }>;
 }
 
-const fixturePath = resolve(
-  process.cwd(),
-  'StudyNexus-main',
-  'crates',
-  'core',
-  'tests',
-  'fixtures',
-  'parser.json',
-);
+const fixturePath = resolve(__dirname, 'fixtures', 'parser.json');
 const fixture: ParserFixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 describe('parser golden fixtures', () => {
