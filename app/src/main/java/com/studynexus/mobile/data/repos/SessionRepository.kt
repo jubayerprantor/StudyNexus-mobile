@@ -93,8 +93,33 @@ class SessionRepository(private val dbHelper: StudyNexusDatabase) {
         return rows
     }
 
+    fun updateSession(id: String, title: String, durationMinutes: Int, mode: String, notes: String?) {
+        val values = ContentValues().apply {
+            put("title", title.trim().ifEmpty { "Focus Session" })
+            put("duration_minutes", durationMinutes.coerceAtLeast(1))
+            put("mode", mode)
+            put("notes", notes?.takeIf { it.isNotBlank() })
+            put("updated_at", Instant.now().toString())
+        }
+        dbHelper.writableDatabase.update("session", values, "id = ?", arrayOf(id))
+        notifyChanged()
+    }
+
     fun deleteSession(id: String) {
         dbHelper.writableDatabase.delete("session", "id = ?", arrayOf(id))
+        notifyChanged()
+    }
+
+    fun bulkDeleteSessions(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val db = dbHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            ids.forEach { db.delete("session", "id = ?", arrayOf(it)) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         notifyChanged()
     }
 }

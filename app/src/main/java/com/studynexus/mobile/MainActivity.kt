@@ -24,12 +24,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.HorizontalDivider
@@ -71,13 +71,14 @@ import com.studynexus.mobile.ui.screens.TodayScreen
 import com.studynexus.mobile.ui.theme.HairlineBorder
 import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
 import com.studynexus.mobile.ui.theme.StudyNexusTheme
+import com.studynexus.mobile.ui.theme.ThemePackRepository
 
 private enum class NavTab(val label: String, val icon: ImageVector) {
     TODAY("Today", Icons.Outlined.WbSunny),
     ROADMAPS("Roadmaps", Icons.Outlined.Layers),
     TIMETABLE("Timetable", Icons.Outlined.CalendarMonth),
     ANALYTICS("Analytics", Icons.Outlined.BarChart),
-    LOGS("Logs", Icons.Outlined.ReceiptLong),
+    LOGS("Logs", Icons.AutoMirrored.Outlined.ReceiptLong),
 }
 
 class MainActivity : ComponentActivity() {
@@ -92,20 +93,25 @@ class MainActivity : ComponentActivity() {
         val todayRepo = TodayRepository(dbHelper)
         val roadmapRepo = RoadmapRepository(dbHelper)
         val timetableRepo = TimetableRepository(dbHelper)
-        val timerController = TimerController(applicationContext, settingsRepo, sessionRepo)
+        val themePackRepo = ThemePackRepository(applicationContext)
+        val timerController = TimerController(applicationContext, dbHelper, settingsRepo, sessionRepo)
 
         setContent {
             val settings by settingsRepo.settingsFlow.collectAsState()
             val sessionVersion by sessionRepo.sessionVersion.collectAsState()
-            val isDark = settings.activeThemeId != "light"
+            val activeThemeId by themePackRepo.activeIdFlow.collectAsState()
+            val installedPacks by themePackRepo.installedPacks.collectAsState()
+            val resolvedTokens = remember(activeThemeId, installedPacks) {
+                themePackRepo.resolveTokens(activeThemeId)
+            }
 
-            StudyNexusTheme(darkTheme = isDark) {
+            StudyNexusTheme(tokens = resolvedTokens) {
                 StudyNexusShell(
                     settings = settings,
                     sessionVersion = sessionVersion,
-                    isDark = isDark,
+                    isDark = resolvedTokens.isDark,
                     onToggleTheme = {
-                        settingsRepo.setActiveTheme(if (isDark) "light" else "dark")
+                        themePackRepo.setActiveTheme(if (resolvedTokens.isDark) "light" else "dark")
                     },
                     settingsRepo = settingsRepo,
                     sessionRepo = sessionRepo,
@@ -113,6 +119,7 @@ class MainActivity : ComponentActivity() {
                     todayRepo = todayRepo,
                     roadmapRepo = roadmapRepo,
                     timetableRepo = timetableRepo,
+                    themePackRepo = themePackRepo,
                     timerController = timerController,
                 )
             }
@@ -132,6 +139,7 @@ private fun StudyNexusShell(
     todayRepo: TodayRepository,
     roadmapRepo: RoadmapRepository,
     timetableRepo: TimetableRepository,
+    themePackRepo: ThemePackRepository,
     timerController: TimerController,
 ) {
     val tokens = LocalStudyNexusTokens.current
@@ -172,6 +180,7 @@ private fun StudyNexusShell(
                         todayRepo = todayRepo,
                         roadmapRepo = roadmapRepo,
                         timetableRepo = timetableRepo,
+                        themePackRepo = themePackRepo,
                         timerController = timerController,
                         onNavigateToToday = {
                             showSettings = false
@@ -201,6 +210,7 @@ private fun StudyNexusShell(
                         todayRepo = todayRepo,
                         roadmapRepo = roadmapRepo,
                         timetableRepo = timetableRepo,
+                        themePackRepo = themePackRepo,
                         timerController = timerController,
                         onNavigateToToday = {
                             showSettings = false
@@ -451,6 +461,7 @@ private fun ScreenHost(
     todayRepo: TodayRepository,
     roadmapRepo: RoadmapRepository,
     timetableRepo: TimetableRepository,
+    themePackRepo: ThemePackRepository,
     timerController: TimerController,
     onNavigateToToday: () -> Unit,
 ) {
@@ -459,6 +470,7 @@ private fun ScreenHost(
             settings = settings,
             settingsRepo = settingsRepo,
             backupRepo = backupRepo,
+            themePackRepo = themePackRepo,
         )
         return
     }
@@ -468,6 +480,8 @@ private fun ScreenHost(
             sessionVersion = sessionVersion,
             timerController = timerController,
             todayRepo = todayRepo,
+            sessionRepo = sessionRepo,
+            timetableRepo = timetableRepo,
             isTablet = isTablet,
         )
         NavTab.ROADMAPS -> RoadmapsScreen(
@@ -485,6 +499,7 @@ private fun ScreenHost(
             sessionVersion = sessionVersion,
             sessionRepo = sessionRepo,
             todayRepo = todayRepo,
+            roadmapRepo = roadmapRepo,
         )
         NavTab.LOGS -> LogsScreen(
             settings = settings,

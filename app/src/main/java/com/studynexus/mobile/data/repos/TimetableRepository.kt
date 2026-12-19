@@ -62,6 +62,48 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
         )
     }
 
+    fun toggleSourceActive(id: String, active: Boolean) {
+        dbHelper.writableDatabase.update(
+            "calendar_source",
+            ContentValues().apply {
+                put("active", if (active) 1 else 0)
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(id),
+        )
+    }
+
+    fun updateSourceIcs(id: String, rawIcs: String) {
+        val now = Instant.now().toString()
+        dbHelper.writableDatabase.update(
+            "calendar_source",
+            ContentValues().apply {
+                put("raw_ics", rawIcs)
+                put("last_synced_at", now)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(id),
+        )
+    }
+
+    fun deleteSource(id: String) {
+        dbHelper.writableDatabase.delete("calendar_source", "id = ?", arrayOf(id))
+    }
+
+    fun bulkDeleteSchedules(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val db = dbHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            ids.forEach { db.delete("schedule", "id = ?", arrayOf(it)) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun expandActiveIcsOccurrences(start: LocalDate, end: LocalDate, timezone: String): List<IcsOccurrence> {
         val out = mutableListOf<IcsOccurrence>()
         for (src in listCalendarSources()) {

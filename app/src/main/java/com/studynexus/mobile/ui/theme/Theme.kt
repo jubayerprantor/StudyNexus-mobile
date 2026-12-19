@@ -106,11 +106,10 @@ fun TextStyle.tabularNums(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 @Composable
 fun StudyNexusTheme(
-    darkTheme: Boolean = true,
+    tokens: StudyNexusTokens = WarmCarbonTokens,
     content: @Composable () -> Unit,
 ) {
-    val tokens = if (darkTheme) WarmCarbonTokens else WarmAlabasterTokens
-    val colorScheme = if (darkTheme) {
+    val colorScheme = if (tokens.isDark) {
         darkColorScheme(
             primary = tokens.accent,
             onPrimary = tokens.accentInk,

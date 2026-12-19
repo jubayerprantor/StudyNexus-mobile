@@ -13,17 +13,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import com.studynexus.mobile.data.repos.AppSettings
 import com.studynexus.mobile.data.repos.SessionRepository
 import com.studynexus.mobile.data.repos.SessionRow
+import com.studynexus.mobile.ui.components.CompactLedgerRow
+import com.studynexus.mobile.ui.components.StudyNexusInput
 import com.studynexus.mobile.ui.theme.HairlineBorder
 import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
 import com.studynexus.mobile.ui.theme.tabularNums
@@ -65,6 +70,9 @@ fun LogsScreen(
     var search by remember { mutableStateOf("") }
     var sessions by remember { mutableStateOf<List<SessionRow>>(emptyList()) }
     var showLogModal by remember { mutableStateOf(false) }
+    var editingSession by remember { mutableStateOf<SessionRow?>(null) }
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(sessionVersion) {
         sessions = sessionRepo.listRecentSessions(limit = 200)
@@ -119,7 +127,7 @@ fun LogsScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
                 shape = RoundedCornerShape(6.dp),
             ) {
-                Text("+ Log session")
+                Text("+ Log")
             }
             OutlinedButton(
                 onClick = {
@@ -136,15 +144,45 @@ fun LogsScreen(
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
                 shape = RoundedCornerShape(6.dp),
             ) {
-                Text("Export CSV", color = tokens.textPrimary)
+                Text("CSV", color = tokens.textPrimary)
+            }
+            OutlinedButton(
+                onClick = {
+                    val md = buildString {
+                        appendLine("# StudyNexus Session Logs")
+                        appendLine()
+                        filtered.forEach { appendLine("- **${it.localDate}** — ${it.title} (`${it.durationMinutes}m`, `${it.mode}`)") }
+                    }
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/markdown"
+                        putExtra(Intent.EXTRA_TEXT, md)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Export Sessions MD"))
+                },
+                border = BorderStroke(HairlineBorder, tokens.borderStrong),
+                shape = RoundedCornerShape(6.dp),
+            ) {
+                Text("MD", color = tokens.textPrimary)
+            }
+            TextButton(onClick = { selectMode = !selectMode; selectedIds = emptySet() }) {
+                Text(if (selectMode) "Done" else "Select", color = tokens.textSecondary)
             }
         }
 
-        OutlinedTextField(
+        if (selectMode && selectedIds.isNotEmpty()) {
+            TextButton(onClick = {
+                sessionRepo.bulkDeleteSessions(selectedIds.toList())
+                selectedIds = emptySet()
+                selectMode = false
+            }) {
+                Text("Delete selected (${selectedIds.size})", color = tokens.danger)
+            }
+        }
+
+        StudyNexusInput(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("Filter sessions...") },
-            singleLine = true,
+            placeholder = "Filter sessions...",
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -159,34 +197,31 @@ fun LogsScreen(
                     Text("No sessions logged yet.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
                 } else {
                     filtered.forEach { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(row.title, color = tokens.textPrimary, fontWeight = FontWeight.Medium)
-                                Text(
-                                    text = "${row.localDate} • ${row.mode}",
-                                    fontSize = 11.sp,
-                                    color = tokens.textMuted,
-                                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "${row.durationMinutes}m",
-                                    color = tokens.textSecondary,
-                                    style = MaterialTheme.typography.bodyMedium.tabularNums(),
-                                )
-                                TextButton(onClick = { sessionRepo.deleteSession(row.id) }) {
-                                    Text("Delete", color = tokens.danger, fontSize = 12.sp)
+                        val checked = row.id in selectedIds
+                        CompactLedgerRow(
+                            title = row.title,
+                            subtitle = "${row.localDate} • ${row.mode}",
+                            trailingMetric = "${row.durationMinutes}m",
+                            onClick = {
+                                if (selectMode) {
+                                    selectedIds = if (checked) selectedIds - row.id else selectedIds + row.id
+                                } else {
+                                    editingSession = row
                                 }
-                            }
-                        }
-                        HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
+                            },
+                            leading = if (selectMode) {
+                                {
+                                    Icon(
+                                        imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (checked) tokens.accent else tokens.chkBorder,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
             }
@@ -202,8 +237,8 @@ fun LogsScreen(
             title = { Text("Log Study Session", color = tokens.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") })
-                    OutlinedTextField(value = minsText, onValueChange = { minsText = it }, label = { Text("Minutes") })
+                    StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
+                    StudyNexusInput(value = minsText, onValueChange = { minsText = it }, label = "Minutes")
                 }
             },
             confirmButton = {
@@ -219,13 +254,42 @@ fun LogsScreen(
                         )
                         showLogModal = false
                     },
-                ) {
-                    Text("Save", color = tokens.accent)
-                }
+                ) { Text("Save", color = tokens.accent) }
             },
             dismissButton = {
-                TextButton(onClick = { showLogModal = false }) {
-                    Text("Cancel", color = tokens.textMuted)
+                TextButton(onClick = { showLogModal = false }) { Text("Cancel", color = tokens.textMuted) }
+            },
+        )
+    }
+
+    editingSession?.let { s ->
+        var title by remember(s.id) { mutableStateOf(s.title) }
+        var minsText by remember(s.id) { mutableStateOf(s.durationMinutes.toString()) }
+        var notes by remember(s.id) { mutableStateOf(s.notes ?: "") }
+        AlertDialog(
+            onDismissRequest = { editingSession = null },
+            containerColor = tokens.surface,
+            title = { Text("Edit Session", color = tokens.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
+                    StudyNexusInput(value = minsText, onValueChange = { minsText = it }, label = "Minutes")
+                    StudyNexusInput(value = notes, onValueChange = { notes = it }, label = "Notes")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    sessionRepo.updateSession(s.id, title, minsText.toIntOrNull() ?: s.durationMinutes, s.mode, notes)
+                    editingSession = null
+                }) { Text("Save", color = tokens.accent) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        sessionRepo.deleteSession(s.id)
+                        editingSession = null
+                    }) { Text("Delete", color = tokens.danger) }
+                    TextButton(onClick = { editingSession = null }) { Text("Cancel", color = tokens.textMuted) }
                 }
             },
         )

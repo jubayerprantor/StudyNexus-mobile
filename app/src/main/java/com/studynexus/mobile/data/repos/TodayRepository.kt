@@ -27,6 +27,21 @@ data class ScheduleItemRow(
     val completedToday: Boolean,
 )
 
+data class NextUpGoalRow(
+    val topicId: String,
+    val topicTitle: String,
+    val roadmapId: String,
+    val roadmapName: String,
+    val roadmapColor: String,
+    val dayNumber: Int,
+)
+
+data class WeekDayBar(
+    val date: LocalDate,
+    val label: String,
+    val minutes: Int,
+)
+
 class TodayRepository(private val dbHelper: StudyNexusDatabase) {
     fun todayDate(timezone: String): LocalDate {
         val zone = runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.of("UTC"))
@@ -73,6 +88,67 @@ class TodayRepository(private val dbHelper: StudyNexusDatabase) {
             put("updated_at", now)
         }
         dbHelper.writableDatabase.update("one_off_task", values, "id = ?", arrayOf(id))
+    }
+
+    fun deleteOneOffTask(id: String) {
+        dbHelper.writableDatabase.delete("one_off_task", "id = ?", arrayOf(id))
+    }
+
+    fun moveOneOffToTomorrow(id: String, today: LocalDate) {
+        val now = Instant.now().toString()
+        val tomorrow = today.plusDays(1).toString()
+        dbHelper.writableDatabase.update(
+            "one_off_task",
+            ContentValues().apply {
+                put("date", tomorrow)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(id),
+        )
+    }
+
+    fun clearCompletedOneOffs(date: String) {
+        dbHelper.writableDatabase.delete("one_off_task", "date = ? AND completed_at IS NOT NULL", arrayOf(date))
+    }
+
+    fun listNextUpGoals(limit: Int = 5): List<NextUpGoalRow> {
+        val list = mutableListOf<NextUpGoalRow>()
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT t.id, t.title, r.id, r.name, r.color, m.day_number
+            FROM topic t
+            JOIN milestone m ON m.id = t.milestone_id
+            JOIN roadmap r ON r.id = m.roadmap_id
+            WHERE r.archived_at IS NULL AND r.status = 'active' AND t.done = 0
+            ORDER BY r.is_pinned DESC, m.day_number, t.position
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    NextUpGoalRow(
+                        topicId = c.getString(0),
+                        topicTitle = c.getString(1),
+                        roadmapId = c.getString(2),
+                        roadmapName = c.getString(3),
+                        roadmapColor = c.getString(4),
+                        dayNumber = c.getInt(5),
+                    ),
+                )
+            }
+        }
+        return list
+    }
+
+    fun weekBarsSunToSat(today: LocalDate): List<WeekDayBar> {
+        val sunday = today.minusDays((today.dayOfWeek.value % 7).toLong())
+        val labels = listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa")
+        return (0..6).map { offset ->
+            val d = sunday.plusDays(offset.toLong())
+            WeekDayBar(date = d, label = labels[offset], minutes = todayMinutes(d.toString()))
+        }
     }
 
     fun listScheduleForDate(date: LocalDate): List<ScheduleItemRow> {

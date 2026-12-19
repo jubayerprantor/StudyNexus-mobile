@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -16,6 +17,7 @@ import com.studynexus.core.timer.TimerMode
 import com.studynexus.core.timer.TimerPhase
 import com.studynexus.core.timer.TimerState
 import com.studynexus.mobile.R
+import com.studynexus.mobile.data.StudyNexusDatabase
 import com.studynexus.mobile.data.repos.AppSettings
 import com.studynexus.mobile.data.repos.SessionRepository
 import com.studynexus.mobile.data.repos.SettingsRepository
@@ -35,6 +37,7 @@ import kotlinx.coroutines.launch
  */
 class TimerController(
     private val context: Context,
+    private val dbHelper: StudyNexusDatabase,
     private val settingsRepo: SettingsRepository,
     private val sessionRepo: SessionRepository,
 ) {
@@ -45,16 +48,20 @@ class TimerController(
     private val _sessionTitle = MutableStateFlow("Focus Session")
     val sessionTitle: StateFlow<String> = _sessionTitle.asStateFlow()
 
+    private val _recoveredCrash = MutableStateFlow(false)
+    val recoveredCrash: StateFlow<Boolean> = _recoveredCrash.asStateFlow()
+
     private val _linkedRoadmapId = MutableStateFlow<String?>(null)
     private val _linkedTopicId = MutableStateFlow<String?>(null)
 
     private var tickerJob: Job? = null
 
     init {
+        loadCheckpointIfAny()
         scope.launch {
             settingsRepo.settingsFlow.collect { settings ->
                 val current = _timerState.value
-                if (!current.isRunning && current.phase == TimerPhase.IDLE) {
+                if (!current.isRunning && current.phase == TimerPhase.IDLE && !_recoveredCrash.value) {
                     _timerState.value = TimerEngine.reset(toConfig(settings))
                 }
             }
@@ -78,8 +85,10 @@ class TimerController(
     }
 
     fun start() {
+        _recoveredCrash.value = false
         val next = TimerEngine.start(_timerState.value, System.currentTimeMillis())
         _timerState.value = next
+        saveCheckpoint(next)
         TimerForegroundService.startOrUpdate(context, _sessionTitle.value, next.remainingSecs, next.phase)
         ensureTickerRunning()
     }
@@ -88,12 +97,14 @@ class TimerController(
         tickerJob?.cancel()
         val res = TimerEngine.pause(_timerState.value, System.currentTimeMillis())
         _timerState.value = res.state
+        saveCheckpoint(res.state)
         TimerForegroundService.stopService(context)
     }
 
     fun addMinutes(minutes: Int) {
         val next = TimerEngine.addMinutes(_timerState.value, minutes)
         _timerState.value = next
+        saveCheckpoint(next)
         if (next.isRunning) {
             TimerForegroundService.startOrUpdate(context, _sessionTitle.value, next.remainingSecs, next.phase)
         }
@@ -101,8 +112,10 @@ class TimerController(
 
     fun stopAndLog() {
         tickerJob?.cancel()
+        _recoveredCrash.value = false
         val res = TimerEngine.stopAndLog(_timerState.value, System.currentTimeMillis())
         _timerState.value = res.state
+        clearCheckpoint()
         TimerForegroundService.stopService(context)
         res.completedSession?.let { summary ->
             sessionRepo.logSession(
@@ -119,11 +132,96 @@ class TimerController(
 
     fun discardAndReset() {
         tickerJob?.cancel()
+        _recoveredCrash.value = false
         _timerState.value = TimerEngine.reset(_timerState.value.config)
+        clearCheckpoint()
         TimerForegroundService.stopService(context)
     }
 
     fun elapsedFocusSeconds(): Long = _timerState.value.sessionFocusMs / 1000L
+
+    private fun saveCheckpoint(state: TimerState) {
+        if (state.phase == TimerPhase.IDLE) {
+            clearCheckpoint()
+            return
+        }
+        val now = java.time.Instant.now().toString()
+        val values = ContentValues().apply {
+            put("id", "active-checkpoint")
+            put("singleton_guard", 1)
+            put("mode", state.config.mode.name.lowercase())
+            put("phase", if (state.phase == TimerPhase.BREAK) "break" else "focus")
+            put("is_running", if (state.isRunning) 1 else 0)
+            put("focus_duration_secs", state.config.focusDurationSecs)
+            put("break_duration_secs", state.config.breakDurationSecs)
+            put("auto_start_pomodoro", if (state.config.autoStartNextPomodoro) 1 else 0)
+            put("phase_target_secs", state.phaseTargetSecs)
+            put("phase_elapsed_ms", state.phaseElapsedMs)
+            put("session_focus_ms", state.sessionFocusMs)
+            put("interruptions", state.interruptions)
+            put("title", _sessionTitle.value)
+            put("roadmap_id", _linkedRoadmapId.value)
+            put("topic_id", _linkedTopicId.value)
+            put("checkpointed_at", now)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        runCatching {
+            dbHelper.writableDatabase.insertWithOnConflict(
+                "timer_checkpoint",
+                null,
+                values,
+                android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        }
+    }
+
+    private fun clearCheckpoint() {
+        runCatching { dbHelper.writableDatabase.delete("timer_checkpoint", null, null) }
+    }
+
+    private fun loadCheckpointIfAny() {
+        runCatching {
+            dbHelper.readableDatabase.rawQuery(
+                """
+                SELECT mode, phase, focus_duration_secs, break_duration_secs, auto_start_pomodoro,
+                       phase_target_secs, phase_elapsed_ms, session_focus_ms, interruptions,
+                       title, roadmap_id, topic_id
+                FROM timer_checkpoint WHERE singleton_guard = 1 LIMIT 1
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val mode = when (c.getString(0)) {
+                        "pomodoro" -> TimerMode.POMODORO
+                        "continuous" -> TimerMode.CONTINUOUS
+                        else -> TimerMode.FOCUS
+                    }
+                    val phase = if (c.getString(1) == "break") TimerPhase.BREAK else TimerPhase.FOCUS
+                    val cfg = TimerConfig(
+                        mode = mode,
+                        focusDurationSecs = c.getInt(2),
+                        breakDurationSecs = c.getInt(3),
+                        autoStartNextPomodoro = c.getInt(4) == 1,
+                    )
+                    _timerState.value = TimerState(
+                        config = cfg,
+                        phase = phase,
+                        isRunning = false, // Option A: always recover paused
+                        phaseTargetSecs = c.getInt(5),
+                        phaseElapsedMs = c.getLong(6),
+                        sessionFocusMs = c.getLong(7),
+                        interruptions = c.getInt(8),
+                        lastStartedAtMs = null,
+                    )
+                    _sessionTitle.value = c.getString(9)
+                    _linkedRoadmapId.value = c.getString(10)
+                    _linkedTopicId.value = c.getString(11)
+                    _recoveredCrash.value = true
+                }
+            }
+        }
+    }
 
     private fun ensureTickerRunning() {
         tickerJob?.cancel()
