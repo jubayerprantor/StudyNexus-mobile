@@ -24,6 +24,7 @@
     "src/core/__tests__",
     "src/db/__tests__",
     "src/utils/__tests__",
+    "src/theme/__tests__",
     "**/*.test.ts"
   ]
 }

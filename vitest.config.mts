@@ -7,6 +7,7 @@ export default defineConfig({
       'src/core/**/*.test.ts',
       'src/db/**/*.test.ts',
       'src/utils/**/*.test.ts',
+      'src/theme/**/*.test.ts',
     ],
     globals: false,
   },
