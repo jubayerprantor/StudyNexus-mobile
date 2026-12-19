@@ -7,7 +7,9 @@ import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 
 const TIMER_NOTIFICATION_ID = 'studynexus-timer-phase-end';
+const TIMER_CHANNEL_ID = 'timer-alerts';
 let handlerConfigured = false;
+let channelConfigured = false;
 let permissionAsked = false;
 
 function ensureHandler(): void {
@@ -25,11 +27,29 @@ function ensureHandler(): void {
   });
 }
 
+async function ensureAndroidChannel(): Promise<void> {
+  if (channelConfigured || Platform.OS !== 'android') {
+    return;
+  }
+  channelConfigured = true;
+  try {
+    await Notifications.setNotificationChannelAsync(TIMER_CHANNEL_ID, {
+      name: 'Timer Alerts',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 200, 120, 200],
+      lightColor: '#DF7443',
+    });
+  } catch {
+    // Ignore channel setup errors in restricted environments.
+  }
+}
+
 async function ensurePermission(): Promise<boolean> {
   if (Platform.OS === 'web') {
     return false;
   }
   ensureHandler();
+  await ensureAndroidChannel();
   try {
     const current = await Notifications.getPermissionsAsync();
     if (current.granted) {
@@ -83,6 +103,7 @@ export async function scheduleTimerNotification(
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
         seconds,
+        ...(Platform.OS === 'android' ? { channelId: TIMER_CHANNEL_ID } : {}),
       },
     });
   } catch {
