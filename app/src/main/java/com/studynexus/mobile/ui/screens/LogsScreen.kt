@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,22 +38,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.studynexus.core.stats.StatsEngine
 import com.studynexus.mobile.data.repos.AppSettings
+import com.studynexus.mobile.data.repos.RoadmapRepository
+import com.studynexus.mobile.data.repos.RoadmapSummaryRow
 import com.studynexus.mobile.data.repos.SessionRepository
 import com.studynexus.mobile.data.repos.SessionRow
 import com.studynexus.mobile.ui.components.CompactLedgerRow
 import com.studynexus.mobile.ui.components.StudyNexusInput
+import com.studynexus.mobile.ui.components.StudyNexusOptionChip
+import com.studynexus.mobile.ui.components.StudyNexusSubtabBar
+import com.studynexus.mobile.ui.components.UndoBanner
 import com.studynexus.mobile.ui.theme.HairlineBorder
 import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
 import com.studynexus.mobile.ui.theme.tabularNums
+import java.time.LocalDate
+import java.time.ZoneId
 
 private enum class LogsFilterTab(val label: String) {
     ALL("All"),
@@ -58,25 +75,50 @@ private enum class LogsFilterTab(val label: String) {
     ROADMAPS("Roadmaps"),
 }
 
+private fun csvEscape(v: String): String = "\"${v.replace("\"", "\"\"")}\""
+
 @Composable
 fun LogsScreen(
     settings: AppSettings,
     sessionVersion: Long,
+    roadmapVersion: Long,
     sessionRepo: SessionRepository,
+    roadmapRepo: RoadmapRepository,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val tokens = LocalStudyNexusTokens.current
-    var filterTab by remember { mutableStateOf(LogsFilterTab.ALL) }
-    var search by remember { mutableStateOf("") }
+    var filterTab by rememberSaveable { mutableStateOf(LogsFilterTab.ALL) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var startDateFilter by rememberSaveable { mutableStateOf("") }
+    var endDateFilter by rememberSaveable { mutableStateOf("") }
+    var roadmapFilterId by rememberSaveable { mutableStateOf<String?>(null) }
+    var limit by remember { mutableStateOf(100) }
     var sessions by remember { mutableStateOf<List<SessionRow>>(emptyList()) }
+    var roadmaps by remember { mutableStateOf<List<RoadmapSummaryRow>>(emptyList()) }
     var showLogModal by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var editingSession by remember { mutableStateOf<SessionRow?>(null) }
+    var deletedSessionUndo by remember { mutableStateOf<SessionRow?>(null) }
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    LaunchedEffect(sessionVersion) {
-        sessions = sessionRepo.listRecentSessions(limit = 200)
+    val today = remember(settings.timezone) {
+        val z = runCatching { ZoneId.of(settings.timezone) }.getOrDefault(ZoneId.of("UTC"))
+        LocalDate.now(z)
     }
+
+    LaunchedEffect(sessionVersion, roadmapVersion, startDateFilter, endDateFilter, roadmapFilterId, limit) {
+        sessions = sessionRepo.listRecentSessionsIo(
+            limit = limit,
+            roadmapId = roadmapFilterId,
+            startDate = startDateFilter.takeIf { it.length == 10 },
+            endDate = endDateFilter.takeIf { it.length == 10 },
+        )
+        roadmaps = roadmapRepo.io { listRoadmaps(archived = false) + listRoadmaps(archived = true) }
+    }
+
+    val roadmapById = remember(roadmaps) { roadmaps.associateBy { it.id } }
 
     val filtered = remember(sessions, filterTab, search) {
         sessions.filter { row ->
@@ -90,50 +132,100 @@ fun LogsScreen(
         }
     }
 
+    val todayMins = remember(sessions, today) {
+        val tStr = today.toString()
+        sessions.filter { it.localDate == tStr }.sumOf { it.durationMinutes }
+    }
+    val weekMins = remember(sessions, today) {
+        val startStr = today.minusDays(6).toString()
+        val endStr = today.toString()
+        sessions.filter { it.localDate in startStr..endStr }.sumOf { it.durationMinutes }
+    }
+    val filteredTotalMins = remember(filtered) { filtered.sumOf { it.durationMinutes } }
+    val hasFilters = search.isNotBlank() || startDateFilter.isNotBlank() || endDateFilter.isNotBlank() || roadmapFilterId != null
+    val pagerState = rememberPagerState(initialPage = filterTab.ordinal) { LogsFilterTab.entries.size }
+    LaunchedEffect(filterTab) {
+        if (!pagerState.isScrollInProgress && pagerState.currentPage != filterTab.ordinal) {
+            pagerState.animateScrollToPage(filterTab.ordinal)
+        }
+    }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val target = LogsFilterTab.entries[page]
+            if (filterTab != target) filterTab = target
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            LogsFilterTab.entries.forEach { t ->
-                val selected = filterTab == t
-                Column(
-                    modifier = Modifier.clickable { filterTab = t },
-                    horizontalAlignment = Alignment.CenterHorizontally,
+        StudyNexusSubtabBar(
+            tabs = LogsFilterTab.entries,
+            selected = filterTab,
+            labelOf = { it.label },
+            onSelect = { filterTab = it },
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+        ) { _ ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+        // Summary strip
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "TODAY" to StatsEngine.formatDuration(todayMins.toLong()),
+                "7D" to StatsEngine.formatDuration(weekMins.toLong()),
+                "SHOWN (${filtered.size})" to StatsEngine.formatDuration(filteredTotalMins.toLong()),
+            ).forEach { (lbl, valStr) ->
+                Surface(
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(HairlineBorder, tokens.borderSubtle),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text(
-                        text = t.label,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) tokens.textPrimary else tokens.textMuted,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .height(2.dp)
-                            .background(if (selected) tokens.accent else Color.Transparent),
-                    )
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(lbl, fontSize = 10.sp, color = tokens.textMuted, fontWeight = FontWeight.SemiBold)
+                        Text(valStr, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tokens.textPrimary, style = MaterialTheme.typography.bodyMedium.tabularNums())
+                    }
                 }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(
                 onClick = { showLogModal = true },
                 colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
             ) {
                 Text("+ Log")
             }
             OutlinedButton(
                 onClick = {
                     val csv = buildString {
-                        appendLine("date,title,mode,minutes,interruptions")
-                        filtered.forEach { appendLine("${it.localDate},\"${it.title.replace("\"", "\"\"")}\",${it.mode},${it.durationMinutes},${it.interruptions}") }
+                        appendLine("Date,Roadmap,Session,Mode,Duration (min),Interruptions,Notes")
+                        filtered.forEach {
+                            val rmName = it.roadmapId?.let { id -> roadmapById[id]?.name } ?: "Personal study (unlinked)"
+                            appendLine(
+                                listOf(
+                                    csvEscape(it.localDate),
+                                    csvEscape(rmName),
+                                    csvEscape(it.title),
+                                    csvEscape(it.mode),
+                                    it.durationMinutes.toString(),
+                                    it.interruptions.toString(),
+                                    csvEscape(it.notes ?: ""),
+                                ).joinToString(","),
+                            )
+                        }
                     }
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/csv"
@@ -142,7 +234,7 @@ fun LogsScreen(
                     context.startActivity(Intent.createChooser(share, "Export Sessions CSV"))
                 },
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
             ) {
                 Text("CSV", color = tokens.textPrimary)
             }
@@ -151,7 +243,11 @@ fun LogsScreen(
                     val md = buildString {
                         appendLine("# StudyNexus Session Logs")
                         appendLine()
-                        filtered.forEach { appendLine("- **${it.localDate}** — ${it.title} (`${it.durationMinutes}m`, `${it.mode}`)") }
+                        filtered.forEach {
+                            val rmName = it.roadmapId?.let { id -> roadmapById[id]?.name }
+                            val tag = if (rmName != null) " [$rmName]" else ""
+                            appendLine("- **${it.localDate}**$tag — ${it.title} (`${it.durationMinutes}m`, `${it.mode}`)")
+                        }
                     }
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/markdown"
@@ -160,7 +256,7 @@ fun LogsScreen(
                     context.startActivity(Intent.createChooser(share, "Export Sessions MD"))
                 },
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
             ) {
                 Text("MD", color = tokens.textPrimary)
             }
@@ -170,11 +266,7 @@ fun LogsScreen(
         }
 
         if (selectMode && selectedIds.isNotEmpty()) {
-            TextButton(onClick = {
-                sessionRepo.bulkDeleteSessions(selectedIds.toList())
-                selectedIds = emptySet()
-                selectMode = false
-            }) {
+            TextButton(onClick = { showBulkDeleteConfirm = true }) {
                 Text("Delete selected (${selectedIds.size})", color = tokens.danger)
             }
         }
@@ -182,13 +274,68 @@ fun LogsScreen(
         StudyNexusInput(
             value = search,
             onValueChange = { search = it },
-            placeholder = "Filter sessions...",
+            placeholder = "Filter by title...",
             modifier = Modifier.fillMaxWidth(),
         )
 
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudyNexusInput(value = startDateFilter, onValueChange = { startDateFilter = it }, placeholder = "From YYYY-MM-DD", modifier = Modifier.weight(1f))
+            StudyNexusInput(value = endDateFilter, onValueChange = { endDateFilter = it }, placeholder = "To YYYY-MM-DD", modifier = Modifier.weight(1f))
+        }
+
+        if (roadmaps.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StudyNexusOptionChip(
+                    label = "All Roadmaps",
+                    selected = roadmapFilterId == null,
+                    onClick = { roadmapFilterId = null },
+                    fontSize = 11.sp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 5.dp,
+                )
+                roadmaps.forEach { rm ->
+                    val active = roadmapFilterId == rm.id
+                    StudyNexusOptionChip(
+                        label = rm.name,
+                        selected = active,
+                        onClick = { roadmapFilterId = if (active) null else rm.id },
+                        fontSize = 11.sp,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 5.dp,
+                    )
+                }
+            }
+        }
+
+        if (hasFilters) {
+            TextButton(onClick = {
+                search = ""
+                startDateFilter = ""
+                endDateFilter = ""
+                roadmapFilterId = null
+            }) {
+                Text("Clear filters", color = tokens.accent, fontSize = 12.sp)
+            }
+        }
+
+        deletedSessionUndo?.let { deleted ->
+            UndoBanner(
+                message = "Deleted '${deleted.title}'",
+                undoKey = deleted.id,
+                onUndo = {
+                    scope.launch(Dispatchers.IO) { sessionRepo.restoreSession(deleted) }
+                    deletedSessionUndo = null
+                },
+                onExpire = { deletedSessionUndo = null },
+            )
+        }
+
         Surface(
             color = tokens.surface,
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(HairlineBorder, tokens.borderSubtle),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -198,9 +345,14 @@ fun LogsScreen(
                 } else {
                     filtered.forEach { row ->
                         val checked = row.id in selectedIds
+                        val rmLabel = row.roadmapId?.let { roadmapById[it]?.name }
+                        val sub = buildString {
+                            append("${row.localDate} • ${row.mode}")
+                            if (!rmLabel.isNullOrBlank()) append(" • $rmLabel")
+                        }
                         CompactLedgerRow(
                             title = row.title,
-                            subtitle = "${row.localDate} • ${row.mode}",
+                            subtitle = sub,
                             trailingMetric = "${row.durationMinutes}m",
                             onClick = {
                                 if (selectMode) {
@@ -226,11 +378,49 @@ fun LogsScreen(
                 }
             }
         }
+
+        if (sessions.size >= limit) {
+            OutlinedButton(
+                onClick = { limit += 100 },
+                border = BorderStroke(HairlineBorder, tokens.borderStrong),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Load more", color = tokens.textPrimary)
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            containerColor = tokens.surface,
+            title = { Text("Delete ${selectedIds.size} sessions?", color = tokens.textPrimary) },
+            text = { Text("This cannot be undone.", color = tokens.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = selectedIds.toList()
+                    selectedIds = emptySet()
+                    selectMode = false
+                    showBulkDeleteConfirm = false
+                    scope.launch(Dispatchers.IO) { sessionRepo.bulkDeleteSessions(ids) }
+                }) { Text("Delete", color = tokens.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel", color = tokens.textMuted) }
+            },
+        )
     }
 
     if (showLogModal) {
         var title by remember { mutableStateOf("") }
         var minsText by remember { mutableStateOf("25") }
+        var mode by remember { mutableStateOf("focus") }
+        var notes by remember { mutableStateOf("") }
+        var linkedRmId by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showLogModal = false },
             containerColor = tokens.surface,
@@ -239,20 +429,65 @@ fun LogsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
                     StudyNexusInput(value = minsText, onValueChange = { minsText = it }, label = "Minutes")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf("focus", "pomodoro", "continuous").forEach { m ->
+                            StudyNexusOptionChip(
+                                label = m.replaceFirstChar { it.uppercase() },
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (roadmaps.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StudyNexusOptionChip(
+                                label = "Unlinked",
+                                selected = linkedRmId == null,
+                                onClick = { linkedRmId = null },
+                                fontSize = 11.sp,
+                                horizontalPadding = 8.dp,
+                                verticalPadding = 5.dp,
+                            )
+                            roadmaps.forEach { rm ->
+                                StudyNexusOptionChip(
+                                    label = rm.name,
+                                    selected = linkedRmId == rm.id,
+                                    onClick = { linkedRmId = rm.id },
+                                    fontSize = 11.sp,
+                                    horizontalPadding = 8.dp,
+                                    verticalPadding = 5.dp,
+                                )
+                            }
+                        }
+                    }
+                    StudyNexusInput(value = notes, onValueChange = { notes = it }, label = "Notes (optional)")
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         val mins = minsText.toIntOrNull()?.coerceAtLeast(1) ?: 25
-                        sessionRepo.logSession(
-                            title = title.ifBlank { "Manual Session" },
-                            mode = "focus",
-                            durationMinutes = mins,
-                            interruptions = 0,
-                            timezone = settings.timezone,
-                        )
+                        val t = title.ifBlank { "Manual Session" }
+                        val m = mode
+                        val rm = linkedRmId
+                        val n = notes.takeIf { it.isNotBlank() }
                         showLogModal = false
+                        scope.launch(Dispatchers.IO) {
+                            sessionRepo.logSession(
+                                title = t,
+                                mode = m,
+                                durationMinutes = mins,
+                                interruptions = 0,
+                                timezone = settings.timezone,
+                                roadmapId = rm,
+                                notes = n,
+                            )
+                        }
                     },
                 ) { Text("Save", color = tokens.accent) }
             },
@@ -265,7 +500,11 @@ fun LogsScreen(
     editingSession?.let { s ->
         var title by remember(s.id) { mutableStateOf(s.title) }
         var minsText by remember(s.id) { mutableStateOf(s.durationMinutes.toString()) }
+        var dateText by remember(s.id) { mutableStateOf(s.localDate) }
+        var mode by remember(s.id) { mutableStateOf(s.mode) }
         var notes by remember(s.id) { mutableStateOf(s.notes ?: "") }
+        var linkedRmId by remember(s.id) { mutableStateOf(s.roadmapId) }
+
         AlertDialog(
             onDismissRequest = { editingSession = null },
             containerColor = tokens.surface,
@@ -273,21 +512,79 @@ fun LogsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
-                    StudyNexusInput(value = minsText, onValueChange = { minsText = it }, label = "Minutes")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudyNexusInput(value = minsText, onValueChange = { minsText = it }, label = "Minutes", modifier = Modifier.weight(1f))
+                        StudyNexusInput(value = dateText, onValueChange = { dateText = it }, label = "Date (YYYY-MM-DD)", modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf("focus", "pomodoro", "continuous").forEach { m ->
+                            StudyNexusOptionChip(
+                                label = m.replaceFirstChar { it.uppercase() },
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (s.interruptions > 0) {
+                        Text("Interruptions: ${s.interruptions}", fontSize = 11.sp, color = tokens.textMuted)
+                    }
                     StudyNexusInput(value = notes, onValueChange = { notes = it }, label = "Notes")
+                    if (roadmaps.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StudyNexusOptionChip(
+                                label = "Unlinked",
+                                selected = linkedRmId == null,
+                                onClick = { linkedRmId = null },
+                                fontSize = 11.sp,
+                                horizontalPadding = 8.dp,
+                                verticalPadding = 5.dp,
+                            )
+                            roadmaps.forEach { rm ->
+                                StudyNexusOptionChip(
+                                    label = rm.name,
+                                    selected = linkedRmId == rm.id,
+                                    onClick = { linkedRmId = rm.id },
+                                    fontSize = 11.sp,
+                                    horizontalPadding = 8.dp,
+                                    verticalPadding = 5.dp,
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    sessionRepo.updateSession(s.id, title, minsText.toIntOrNull() ?: s.durationMinutes, s.mode, notes)
+                    val mins = minsText.toIntOrNull() ?: s.durationMinutes
+                    val rm = linkedRmId
+                    val tp = if (linkedRmId == s.roadmapId) s.topicId else null
                     editingSession = null
+                    scope.launch(Dispatchers.IO) {
+                        sessionRepo.updateSession(
+                            id = s.id,
+                            title = title,
+                            durationMinutes = mins,
+                            mode = mode,
+                            notes = notes,
+                            timezone = settings.timezone,
+                            newLocalDate = dateText,
+                            roadmapId = rm,
+                            topicId = tp,
+                        )
+                    }
                 }) { Text("Save", color = tokens.accent) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        sessionRepo.deleteSession(s.id)
+                        deletedSessionUndo = s
                         editingSession = null
+                        scope.launch(Dispatchers.IO) { sessionRepo.deleteSession(s.id) }
                     }) { Text("Delete", color = tokens.danger) }
                     TextButton(onClick = { editingSession = null }) { Text("Cancel", color = tokens.textMuted) }
                 }

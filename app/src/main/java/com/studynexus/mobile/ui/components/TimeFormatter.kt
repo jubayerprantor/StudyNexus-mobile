@@ -19,4 +19,100 @@ object TimeFormatter {
     fun formatRange(startHhMm: String, endHhMm: String, timeFormat: String): String {
         return "${formatTime(startHhMm, timeFormat)}–${formatTime(endHhMm, timeFormat)}"
     }
+
+    /**
+     * Parses flexible user time input (`9`, `930`, `1430`, `230p`, `9:30 am`, `21:05`)
+     * into canonical 24-hour `"HH:mm"` for SQLite storage.
+     */
+    fun parseSmartTime(raw: String, timeFormat: String, forcePm: Boolean? = null): String? {
+        val trimmed = raw.trim().lowercase(Locale.US)
+        if (trimmed.isEmpty()) return null
+
+        val hasAm = trimmed.endsWith("a") || trimmed.endsWith("am")
+        val hasPm = trimmed.endsWith("p") || trimmed.endsWith("pm")
+        val cleaned = trimmed
+            .removeSuffix("am")
+            .removeSuffix("pm")
+            .removeSuffix("a")
+            .removeSuffix("p")
+            .trim()
+
+        val (hourRaw, minRaw) = if (':' in cleaned) {
+            val parts = cleaned.split(':')
+            if (parts.size != 2) return null
+            val h = parts[0].trim().toIntOrNull() ?: return null
+            val m = parts[1].trim().toIntOrNull() ?: return null
+            h to m
+        } else {
+            val digits = cleaned.filter { it.isDigit() }
+            if (digits.isEmpty() || digits.length > 4) return null
+            when (digits.length) {
+                1, 2 -> digits.toInt() to 0
+                3 -> digits.substring(0, 1).toInt() to digits.substring(1).toInt()
+                4 -> digits.substring(0, 2).toInt() to digits.substring(2).toInt()
+                else -> return null
+            }
+        }
+
+        if (minRaw !in 0..59) return null
+
+        val hour24 = when {
+            hasPm && hourRaw in 1..11 -> hourRaw + 12
+            hasPm && hourRaw == 12 -> 12
+            hasAm && hourRaw == 12 -> 0
+            hasAm && hourRaw in 1..11 -> hourRaw
+            !hasAm && !hasPm && timeFormat == "12h" && forcePm == true && hourRaw in 1..11 -> hourRaw + 12
+            !hasAm && !hasPm && timeFormat == "12h" && forcePm == false && hourRaw == 12 -> 0
+            hourRaw in 0..23 -> hourRaw
+            else -> return null
+        }
+
+        return "%02d:%02d".format(hour24, minRaw)
+    }
+
+    /**
+     * Infers AM/PM (`true` = PM, `false` = AM, `null` = ambiguous) from 24h inputs like `2340`, `14:30`, `0015`
+     * or explicit `a`/`am`/`p`/`pm` suffixes so 12h toggles stay in sync automatically.
+     */
+    fun inferMeridiemPm(raw: String): Boolean? {
+        val trimmed = raw.trim().lowercase(Locale.US)
+        if (trimmed.isEmpty()) return null
+        if (trimmed.endsWith("p") || trimmed.endsWith("pm")) return true
+        if (trimmed.endsWith("a") || trimmed.endsWith("am")) return false
+
+        val cleaned = trimmed.filter { it.isDigit() || it == ':' }
+        if (cleaned.isEmpty()) return null
+        val hourRaw = if (':' in cleaned) {
+            cleaned.substringBefore(':').toIntOrNull() ?: return null
+        } else {
+            when (cleaned.length) {
+                1, 2 -> cleaned.toIntOrNull() ?: return null
+                3 -> cleaned.substring(0, 1).toIntOrNull() ?: return null
+                4 -> cleaned.substring(0, 2).toIntOrNull() ?: return null
+                else -> return null
+            }
+        }
+        return when {
+            hourRaw in 12..23 -> true
+            hourRaw == 0 -> false
+            else -> null
+        }
+    }
+
+    /**
+     * Returns true if the first strong directional character is RTL (Arabic, Hebrew, Persian, Urdu, etc.).
+     */
+    fun isRtlText(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            when (Character.getDirectionality(cp)) {
+                Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+                Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return true
+                Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return false
+            }
+            i += Character.charCount(cp)
+        }
+        return false
+    }
 }

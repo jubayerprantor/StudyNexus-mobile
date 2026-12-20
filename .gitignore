@@ -16,11 +16,16 @@ build/
 
 # Local config & signing secrets
 local.properties
+google-services.json
 *.jks
 *.keystore
 *.p8
 *.p12
 *.key
+*.db
+*.db-wal
+*.db-shm
+*.json.gz
 .env
 .env*.local
 

@@ -22,6 +22,8 @@ fun BrandMark(
     size: Dp = 20.dp,
     inkColor: Color = LocalStudyNexusTokens.current.textPrimary,
     accentColor: Color = LocalStudyNexusTokens.current.accent,
+    bridgeScale: Float = 1f,
+    bridgeAlpha: Float = 1f,
 ) {
     val topPath = remember {
         PathParser().parsePathString(
@@ -45,7 +47,16 @@ fun BrandMark(
         scale(scaleX = sx, scaleY = sy, pivot = androidx.compose.ui.geometry.Offset.Zero) {
             translate(left = -96f, top = -112f) {
                 drawPath(path = topPath, color = inkColor)
-                drawPath(path = slashPath, color = accentColor)
+                scale(
+                    scaleX = bridgeScale,
+                    scaleY = bridgeScale,
+                    pivot = androidx.compose.ui.geometry.Offset(256f, 256f),
+                ) {
+                    drawPath(
+                        path = slashPath,
+                        color = accentColor.copy(alpha = accentColor.alpha * bridgeAlpha),
+                    )
+                }
                 drawPath(path = bottomPath, color = inkColor)
             }
         }

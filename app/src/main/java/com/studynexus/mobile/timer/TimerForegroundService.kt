@@ -1,8 +1,10 @@
 package com.studynexus.mobile.timer
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
@@ -10,13 +12,20 @@ import android.content.Intent
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.studynexus.core.timer.TimerConfig
 import com.studynexus.core.timer.TimerEngine
 import com.studynexus.core.timer.TimerMode
 import com.studynexus.core.timer.TimerPhase
 import com.studynexus.core.timer.TimerState
+import com.studynexus.mobile.MainActivity
 import com.studynexus.mobile.R
+import com.studynexus.mobile.data.AppLogger
+import com.studynexus.mobile.data.LocalPrefs
+import com.studynexus.mobile.data.StudyNexusAppContainer
 import com.studynexus.mobile.data.StudyNexusDatabase
 import com.studynexus.mobile.data.repos.AppSettings
 import com.studynexus.mobile.data.repos.SessionRepository
@@ -25,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,8 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Live timer state holder wired to `SettingsRepository.settingsFlow` and `TimerForegroundService`.
- * Uses `System.currentTimeMillis()` monotonic diffs so backgrounding never loses elapsed time.
+ * Process-wide timer state holder paired with [TimerForegroundService] and [AlarmManager].
+ * Uses `System.currentTimeMillis()` monotonic diffs so Doze or backgrounding never drops time.
  */
 class TimerController(
     private val context: Context,
@@ -53,8 +63,8 @@ class TimerController(
 
     private val _linkedRoadmapId = MutableStateFlow<String?>(null)
     private val _linkedTopicId = MutableStateFlow<String?>(null)
-
-    private var tickerJob: Job? = null
+    private val _linkedLabel = MutableStateFlow<String?>(null)
+    val linkedLabel: StateFlow<String?> = _linkedLabel.asStateFlow()
 
     init {
         loadCheckpointIfAny()
@@ -70,6 +80,10 @@ class TimerController(
 
     fun setSessionTitle(title: String) {
         _sessionTitle.value = title
+        val current = _timerState.value
+        if (current.phase != TimerPhase.IDLE) {
+            TimerForegroundService.refreshNotification(context, title, current, settingsRepo.settingsFlow.value.strictFocus)
+        }
     }
 
     fun selectMode(mode: TimerMode) {
@@ -78,10 +92,22 @@ class TimerController(
         _timerState.value = TimerEngine.reset(current.config.copy(mode = mode))
     }
 
-    fun focusTopic(title: String, roadmapId: String?, topicId: String?) {
+    fun focusTopic(
+        title: String,
+        roadmapId: String?,
+        topicId: String?,
+        linkedDisplayLabel: String? = null,
+        startImmediately: Boolean = false,
+    ) {
         _sessionTitle.value = title
         _linkedRoadmapId.value = roadmapId
         _linkedTopicId.value = topicId
+        _linkedLabel.value = linkedDisplayLabel
+        if (startImmediately && !_timerState.value.isRunning) {
+            start()
+        } else if (_timerState.value.phase != TimerPhase.IDLE) {
+            TimerForegroundService.refreshNotification(context, title, _timerState.value, settingsRepo.settingsFlow.value.strictFocus)
+        }
     }
 
     fun start() {
@@ -89,16 +115,63 @@ class TimerController(
         val next = TimerEngine.start(_timerState.value, System.currentTimeMillis())
         _timerState.value = next
         saveCheckpoint(next)
-        TimerForegroundService.startOrUpdate(context, _sessionTitle.value, next.remainingSecs, next.phase)
-        ensureTickerRunning()
+        StrictFocusBlocker.resetTracking()
+        if (settingsRepo.settingsFlow.value.strictFocus) {
+            StrictFocusBlocker.enableDndIfGranted(context)
+        }
+        schedulePhaseAlarm(next)
+        TimerForegroundService.startServiceOnce(
+            context = context,
+            title = _sessionTitle.value,
+            state = next,
+            strictFocus = settingsRepo.settingsFlow.value.strictFocus,
+        )
     }
 
     fun pause() {
-        tickerJob?.cancel()
         val res = TimerEngine.pause(_timerState.value, System.currentTimeMillis())
         _timerState.value = res.state
         saveCheckpoint(res.state)
-        TimerForegroundService.stopService(context)
+        cancelPhaseAlarm()
+        StrictFocusBlocker.dismissOverlay(context)
+        StrictFocusBlocker.restoreDnd(context)
+        StrictFocusBlocker.resetTracking()
+        // Keep paused state visible in notification cleanly without running background ticker/locks.
+        TimerForegroundService.refreshNotification(
+            context = context,
+            title = _sessionTitle.value,
+            state = res.state,
+            strictFocus = settingsRepo.settingsFlow.value.strictFocus,
+        )
+    }
+
+    fun skipBreak() {
+        val current = _timerState.value
+        if (current.phase != TimerPhase.BREAK) return
+        val next = TimerState(
+            config = current.config,
+            phase = TimerPhase.FOCUS,
+            isRunning = current.config.autoStartNextPomodoro,
+            phaseTargetSecs = current.config.focusDurationSecs,
+            phaseElapsedMs = 0L,
+            sessionFocusMs = current.sessionFocusMs,
+            interruptions = current.interruptions,
+            lastStartedAtMs = if (current.config.autoStartNextPomodoro) System.currentTimeMillis() else null,
+        )
+        _timerState.value = next
+        saveCheckpoint(next)
+        if (next.isRunning) {
+            schedulePhaseAlarm(next)
+            TimerForegroundService.startServiceOnce(
+                context = context,
+                title = _sessionTitle.value,
+                state = next,
+                strictFocus = settingsRepo.settingsFlow.value.strictFocus,
+            )
+        } else {
+            cancelPhaseAlarm()
+            TimerForegroundService.stopService(context)
+        }
     }
 
     fun addMinutes(minutes: Int) {
@@ -106,16 +179,26 @@ class TimerController(
         _timerState.value = next
         saveCheckpoint(next)
         if (next.isRunning) {
-            TimerForegroundService.startOrUpdate(context, _sessionTitle.value, next.remainingSecs, next.phase)
+            schedulePhaseAlarm(next)
+            TimerForegroundService.refreshNotification(
+                context = context,
+                title = _sessionTitle.value,
+                state = next,
+                strictFocus = settingsRepo.settingsFlow.value.strictFocus,
+            )
         }
     }
 
     fun stopAndLog() {
-        tickerJob?.cancel()
         _recoveredCrash.value = false
         val res = TimerEngine.stopAndLog(_timerState.value, System.currentTimeMillis())
         _timerState.value = res.state
+        _linkedLabel.value = null
         clearCheckpoint()
+        cancelPhaseAlarm()
+        StrictFocusBlocker.dismissOverlay(context)
+        StrictFocusBlocker.restoreDnd(context)
+        StrictFocusBlocker.resetTracking()
         TimerForegroundService.stopService(context)
         res.completedSession?.let { summary ->
             sessionRepo.logSession(
@@ -131,14 +214,114 @@ class TimerController(
     }
 
     fun discardAndReset() {
-        tickerJob?.cancel()
         _recoveredCrash.value = false
         _timerState.value = TimerEngine.reset(_timerState.value.config)
+        _linkedLabel.value = null
         clearCheckpoint()
+        cancelPhaseAlarm()
+        StrictFocusBlocker.dismissOverlay(context)
+        StrictFocusBlocker.restoreDnd(context)
+        StrictFocusBlocker.resetTracking()
         TimerForegroundService.stopService(context)
     }
 
+    /**
+     * Driven once per second by [TimerForegroundService] while active, or immediately by [TimerPhaseAlarmReceiver].
+     */
+    fun onStepTick() {
+        val current = _timerState.value
+        if (!current.isRunning) return
+
+        val res = TimerEngine.advance(current, System.currentTimeMillis())
+        val phaseChanged = res.phaseChime != null
+        _timerState.value = res.state
+
+        if (phaseChanged) {
+            val phaseLabel = if (res.phaseChime == TimerPhase.FOCUS) "Focus phase complete" else "Break complete"
+            TimerForegroundService.postPhaseAlert(context, _sessionTitle.value, phaseLabel)
+            saveCheckpoint(res.state)
+            if (res.state.isRunning) {
+                schedulePhaseAlarm(res.state)
+            } else {
+                cancelPhaseAlarm()
+            }
+            // Refresh ongoing notification cleanly without killing/restarting foreground service.
+            if (res.state.isRunning) {
+                TimerForegroundService.refreshNotification(
+                    context = context,
+                    title = _sessionTitle.value,
+                    state = res.state,
+                    strictFocus = settingsRepo.settingsFlow.value.strictFocus,
+                )
+            }
+        }
+
+        res.completedSession?.let { summary ->
+            sessionRepo.logSession(
+                title = _sessionTitle.value,
+                mode = summary.mode.name.lowercase(),
+                durationMinutes = summary.loggedMinutes,
+                interruptions = summary.interruptions,
+                timezone = settingsRepo.settingsFlow.value.timezone,
+                roadmapId = _linkedRoadmapId.value,
+                topicId = _linkedTopicId.value,
+            )
+        }
+
+        if (res.state.isRunning) {
+            if (settingsRepo.settingsFlow.value.strictFocus) {
+                StrictFocusBlocker.checkAndEnforceForeground(
+                    context = context,
+                    sessionTitle = _sessionTitle.value,
+                    remainingSecs = res.state.remainingSecs,
+                    onForfeit = {
+                        if (elapsedFocusSeconds() >= 60L) stopAndLog() else discardAndReset()
+                    },
+                )
+            }
+        } else {
+            clearCheckpoint()
+            cancelPhaseAlarm()
+            StrictFocusBlocker.dismissOverlay(context)
+            StrictFocusBlocker.restoreDnd(context)
+            StrictFocusBlocker.resetTracking()
+            TimerForegroundService.stopService(context)
+        }
+    }
+
     fun elapsedFocusSeconds(): Long = _timerState.value.sessionFocusMs / 1000L
+
+    private fun schedulePhaseAlarm(state: TimerState) {
+        if (!state.isRunning || state.config.mode == TimerMode.CONTINUOUS) {
+            cancelPhaseAlarm()
+            return
+        }
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = System.currentTimeMillis() + (state.remainingSecs.coerceAtLeast(1) * 1000L)
+        val pi = phaseAlarmPendingIntent()
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
+        if (canExact) {
+            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    private fun cancelPhaseAlarm() {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        am.cancel(phaseAlarmPendingIntent())
+    }
+
+    private fun phaseAlarmPendingIntent(): PendingIntent {
+        val intent = Intent(context, TimerPhaseAlarmReceiver::class.java)
+        return PendingIntent.getBroadcast(
+            context,
+            ALARM_REQ_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
 
     private fun saveCheckpoint(state: TimerState) {
         if (state.phase == TimerPhase.IDLE) {
@@ -207,7 +390,7 @@ class TimerController(
                     _timerState.value = TimerState(
                         config = cfg,
                         phase = phase,
-                        isRunning = false, // Option A: always recover paused
+                        isRunning = false,
                         phaseTargetSecs = c.getInt(5),
                         phaseElapsedMs = c.getLong(6),
                         sessionFocusMs = c.getLong(7),
@@ -218,46 +401,6 @@ class TimerController(
                     _linkedRoadmapId.value = c.getString(10)
                     _linkedTopicId.value = c.getString(11)
                     _recoveredCrash.value = true
-                }
-            }
-        }
-    }
-
-    private fun ensureTickerRunning() {
-        tickerJob?.cancel()
-        tickerJob = scope.launch {
-            while (_timerState.value.isRunning) {
-                delay(1000L)
-                val res = TimerEngine.advance(_timerState.value, System.currentTimeMillis())
-                _timerState.value = res.state
-
-                if (res.phaseChime != null) {
-                    val phaseLabel = if (res.phaseChime == TimerPhase.FOCUS) "Focus phase complete" else "Break complete"
-                    TimerForegroundService.notifyPhaseComplete(context, _sessionTitle.value, phaseLabel)
-                }
-
-                res.completedSession?.let { summary ->
-                    sessionRepo.logSession(
-                        title = _sessionTitle.value,
-                        mode = summary.mode.name.lowercase(),
-                        durationMinutes = summary.loggedMinutes,
-                        interruptions = summary.interruptions,
-                        timezone = settingsRepo.settingsFlow.value.timezone,
-                        roadmapId = _linkedRoadmapId.value,
-                        topicId = _linkedTopicId.value,
-                    )
-                }
-
-                if (res.state.isRunning) {
-                    TimerForegroundService.startOrUpdate(
-                        context,
-                        _sessionTitle.value,
-                        res.state.remainingSecs,
-                        res.state.phase,
-                    )
-                } else {
-                    TimerForegroundService.stopService(context)
-                    break
                 }
             }
         }
@@ -276,41 +419,52 @@ class TimerController(
             autoStartNextPomodoro = s.autoStartPomodoro,
         )
     }
+
+    companion object {
+        private const val ALARM_REQ_CODE = 2001
+    }
 }
 
 class TimerForegroundService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var tickerJob: Job? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannels()
+        ensureChannels(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val container = StudyNexusAppContainer.get(applicationContext)
+        val controller = container.timerController
         when (intent?.action) {
             ACTION_START -> {
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Focus Session"
-                val remaining = intent.getIntExtra(EXTRA_REMAINING_SECS, 1500)
-                val phase = intent.getStringExtra(EXTRA_PHASE) ?: "FOCUS"
-                startForeground(ONGOING_NOTIFICATION_ID, buildOngoingNotification(title, remaining, phase))
+                val state = controller.timerState.value
+                val title = controller.sessionTitle.value
+                val strict = container.settingsRepo.settingsFlow.value.strictFocus
+                startForeground(ONGOING_NOTIFICATION_ID, buildOngoingNotification(this, title, state, strict))
+                ensureServiceTicker(controller)
             }
-            ACTION_PHASE_COMPLETE -> {
-                playCompletionChime()
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Session complete"
-                val body = intent.getStringExtra(EXTRA_BODY) ?: "Focus phase finished"
-                val manager = getSystemService(NotificationManager::class.java)
-                val alert = NotificationCompat.Builder(this, CHANNEL_ALERTS)
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setAutoCancel(true)
-                    .build()
-                manager.notify(ALERT_NOTIFICATION_ID, alert)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            ACTION_PAUSE -> {
+                if (!container.settingsRepo.settingsFlow.value.strictFocus) {
+                    controller.pause()
+                    tickerJob?.cancel()
+                }
+            }
+            ACTION_RESUME -> {
+                controller.start()
+                ensureServiceTicker(controller)
+            }
+            ACTION_STOP_AND_LOG -> {
+                if (!container.settingsRepo.settingsFlow.value.strictFocus) {
+                    tickerJob?.cancel()
+                    controller.stopAndLog()
+                }
             }
             ACTION_STOP -> {
+                tickerJob?.cancel()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -318,44 +472,23 @@ class TimerForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun ensureChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java)
-        val ongoing = NotificationChannel(
-            CHANNEL_ONGOING,
-            "Active Timer",
-            NotificationManager.IMPORTANCE_LOW,
-        )
-        val alerts = NotificationChannel(
-            CHANNEL_ALERTS,
-            "Timer Alerts",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            enableVibration(true)
+    private fun ensureServiceTicker(controller: TimerController) {
+        if (tickerJob?.isActive == true) return
+        tickerJob = serviceScope.launch {
+            while (controller.timerState.value.isRunning) {
+                delay(1000L)
+                controller.onStepTick()
+            }
         }
-        manager.createNotificationChannel(ongoing)
-        manager.createNotificationChannel(alerts)
     }
 
-    private fun buildOngoingNotification(title: String, remainingSecs: Int, phase: String): Notification {
-        val mins = remainingSecs / 60
-        val secs = remainingSecs % 60
-        val formatted = "%02d:%02d".format(mins, secs)
-        return NotificationCompat.Builder(this, CHANNEL_ONGOING)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("$title ($phase)")
-            .setContentText("$formatted remaining")
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build()
-    }
-
-    private fun playCompletionChime() {
-        runCatching {
-            val player = MediaPlayer.create(this, R.raw.chime) ?: return
-            player.setOnCompletionListener { it.release() }
-            player.start()
-        }
+    override fun onDestroy() {
+        tickerJob?.cancel()
+        serviceScope.cancel()
+        StrictFocusBlocker.dismissOverlay(this, immediate = true)
+        StrictFocusBlocker.restoreDnd(this)
+        StrictFocusBlocker.resetTracking()
+        super.onDestroy()
     }
 
     companion object {
@@ -365,45 +498,174 @@ class TimerForegroundService : Service() {
         private const val ALERT_NOTIFICATION_ID = 1002
 
         const val ACTION_START = "com.studynexus.mobile.timer.START"
+        const val ACTION_PAUSE = "com.studynexus.mobile.timer.PAUSE"
+        const val ACTION_RESUME = "com.studynexus.mobile.timer.RESUME"
+        const val ACTION_STOP_AND_LOG = "com.studynexus.mobile.timer.STOP_AND_LOG"
         const val ACTION_STOP = "com.studynexus.mobile.timer.STOP"
-        const val ACTION_PHASE_COMPLETE = "com.studynexus.mobile.timer.PHASE_COMPLETE"
-        const val EXTRA_TITLE = "title"
-        const val EXTRA_BODY = "body"
-        const val EXTRA_REMAINING_SECS = "remaining_secs"
-        const val EXTRA_PHASE = "phase"
 
-        fun startOrUpdate(context: Context, title: String, remainingSecs: Int, phase: TimerPhase) {
+        fun startServiceOnce(context: Context, title: String, state: TimerState, strictFocus: Boolean) {
+            ensureChannels(context)
             val intent = Intent(context, TimerForegroundService::class.java).apply {
                 action = ACTION_START
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_REMAINING_SECS, remainingSecs)
-                putExtra(EXTRA_PHASE, phase.name)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
+            // Immediately refresh notification state if service is already running
+            refreshNotification(context, title, state, strictFocus)
         }
 
-        fun notifyPhaseComplete(context: Context, title: String, body: String) {
-            val intent = Intent(context, TimerForegroundService::class.java).apply {
-                action = ACTION_PHASE_COMPLETE
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_BODY, body)
+        fun refreshNotification(context: Context, title: String, state: TimerState, strictFocus: Boolean) {
+            if (state.phase == TimerPhase.IDLE) return
+            ensureChannels(context)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(ONGOING_NOTIFICATION_ID, buildOngoingNotification(context, title, state, strictFocus))
+        }
+
+        fun postPhaseAlert(context: Context, title: String, body: String) {
+            ensureChannels(context)
+            val localPrefs = LocalPrefs(context).flow.value
+            if (localPrefs.chimeEnabled) {
+                runCatching {
+                    val player = MediaPlayer.create(context.applicationContext, R.raw.chime)
+                    player?.setOnCompletionListener { it.release() }
+                    player?.start()
+                }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            if (localPrefs.vibrateEnabled) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = context.getSystemService(VibratorManager::class.java)
+                        vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(300L, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            v?.vibrate(VibrationEffect.createOneShot(300L, VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            v?.vibrate(300L)
+                        }
+                    }
+                }
             }
+            AppLogger.info(context, "Timer", "Phase alert: $title - $body")
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            val openIntent = PendingIntent.getActivity(
+                context,
+                100,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val alert = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(openIntent)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(ALERT_NOTIFICATION_ID, alert)
         }
 
         fun stopService(context: Context) {
             val intent = Intent(context, TimerForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+        }
+
+        private fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val ongoing = NotificationChannel(
+                CHANNEL_ONGOING,
+                "Active Timer",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            val alerts = NotificationChannel(
+                CHANNEL_ALERTS,
+                "Timer Alerts",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(ongoing)
+            manager.createNotificationChannel(alerts)
+        }
+
+        private fun buildOngoingNotification(
+            context: Context,
+            title: String,
+            state: TimerState,
+            strictFocus: Boolean,
+        ): Notification {
+            val openIntent = PendingIntent.getActivity(
+                context,
+                101,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val phaseLabel = when {
+                !state.isRunning -> "PAUSED"
+                state.phase == TimerPhase.BREAK -> "BREAK"
+                state.config.mode == TimerMode.CONTINUOUS -> "CONTINUOUS"
+                else -> "FOCUS"
+            }
+
+            val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("$title ($phaseLabel)")
+                .setContentIntent(openIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+
+            val now = System.currentTimeMillis()
+            if (state.isRunning) {
+                builder.setShowWhen(true)
+                builder.setUsesChronometer(true)
+                if (state.config.mode == TimerMode.CONTINUOUS) {
+                    builder.setChronometerCountDown(false)
+                    builder.setWhen(now - state.phaseElapsedMs)
+                } else {
+                    builder.setChronometerCountDown(true)
+                    builder.setWhen(now + state.remainingSecs * 1000L)
+                }
+            } else {
+                val secs = state.remainingSecs
+                val formatted = "%02d:%02d".format(secs / 60, secs % 60)
+                builder.setUsesChronometer(false)
+                builder.setShowWhen(false)
+                builder.setContentText("$formatted paused")
+            }
+
+            if (!strictFocus) {
+                val toggleAction = if (state.isRunning) ACTION_PAUSE else ACTION_RESUME
+                val toggleLabel = if (state.isRunning) "Pause" else "Resume"
+                val togglePi = PendingIntent.getService(
+                    context,
+                    102,
+                    Intent(context, TimerForegroundService::class.java).apply { action = toggleAction },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val stopPi = PendingIntent.getService(
+                    context,
+                    103,
+                    Intent(context, TimerForegroundService::class.java).apply { action = ACTION_STOP_AND_LOG },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(0, toggleLabel, togglePi)
+                builder.addAction(0, "Stop", stopPi)
+            }
+
+            return builder.build()
         }
     }
 }

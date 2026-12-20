@@ -21,6 +21,8 @@ data class SnThemePack(
 @Serializable
 private data class ThemeStoreFile(
     val activeThemeId: String = "dark",
+    val activeDarkThemeId: String = "dark",
+    val activeLightThemeId: String = "light",
     val syncThemes: Boolean = true,
     val installedThemes: List<SnThemePack> = emptyList(),
 )
@@ -95,8 +97,6 @@ class ThemePackRepository(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
 
     private val _store = MutableStateFlow(loadFromDisk())
-    val activeThemeId: StateFlow<String>
-        get() = MutableStateFlow(_store.value.activeThemeId).asStateFlow()
 
     private val _installedPacks = MutableStateFlow(_store.value.installedThemes)
     val installedPacks: StateFlow<List<SnThemePack>> = _installedPacks.asStateFlow()
@@ -107,8 +107,35 @@ class ThemePackRepository(context: Context) {
     private val _syncThemesFlow = MutableStateFlow(_store.value.syncThemes)
     val syncThemesFlow: StateFlow<Boolean> = _syncThemesFlow.asStateFlow()
 
+    private fun isLightId(id: String, packs: List<SnThemePack>): Boolean {
+        if (id == "light") return true
+        if (id == "dark") return false
+        return packs.find { it.id == id }?.base == "light"
+    }
+
     fun setActiveTheme(id: String) {
-        updateStore { it.copy(activeThemeId = id) }
+        updateStore { s ->
+            val light = isLightId(id, s.installedThemes)
+            s.copy(
+                activeThemeId = id,
+                activeDarkThemeId = if (!light) id else s.activeDarkThemeId,
+                activeLightThemeId = if (light) id else s.activeLightThemeId,
+            )
+        }
+    }
+
+    fun toggleLightDark() {
+        updateStore { s ->
+            val currentlyLight = isLightId(s.activeThemeId, s.installedThemes)
+            val target = if (currentlyLight) {
+                val candidate = s.activeDarkThemeId
+                if (candidate == "dark" || s.installedThemes.any { it.id == candidate && it.base != "light" }) candidate else "dark"
+            } else {
+                val candidate = s.activeLightThemeId
+                if (candidate == "light" || s.installedThemes.any { it.id == candidate && it.base == "light" }) candidate else "light"
+            }
+            s.copy(activeThemeId = target)
+        }
     }
 
     fun setSyncThemes(enabled: Boolean) {
@@ -119,7 +146,12 @@ class ThemePackRepository(context: Context) {
         val pack = SnThemeValidator.parseAndValidate(rawJson, filename)
         updateStore { s ->
             val filtered = s.installedThemes.filterNot { it.id == pack.id }
-            s.copy(installedThemes = filtered + pack, activeThemeId = pack.id)
+            s.copy(
+                installedThemes = filtered + pack,
+                activeThemeId = pack.id,
+                activeDarkThemeId = if (pack.base != "light") pack.id else s.activeDarkThemeId,
+                activeLightThemeId = if (pack.base == "light") pack.id else s.activeLightThemeId,
+            )
         }
         return pack
     }
@@ -128,7 +160,12 @@ class ThemePackRepository(context: Context) {
         updateStore { s ->
             val nextPacks = s.installedThemes.filterNot { it.id == id }
             val nextActive = if (s.activeThemeId == id) "dark" else s.activeThemeId
-            s.copy(installedThemes = nextPacks, activeThemeId = nextActive)
+            s.copy(
+                installedThemes = nextPacks,
+                activeThemeId = nextActive,
+                activeDarkThemeId = if (s.activeDarkThemeId == id) "dark" else s.activeDarkThemeId,
+                activeLightThemeId = if (s.activeLightThemeId == id) "light" else s.activeLightThemeId,
+            )
         }
     }
 
@@ -136,7 +173,19 @@ class ThemePackRepository(context: Context) {
         updateStore { s ->
             val byId = s.installedThemes.associateBy { it.id }.toMutableMap()
             packs.forEach { byId[it.id] = it }
-            val nextActive = if (!activeTheme.isNullOrBlank()) activeTheme else s.activeThemeId
+            val normalizedActive = activeTheme
+                ?.trim()
+                ?.removePrefix("custom:")
+                ?.removeSuffix(".sntheme")
+                ?.lowercase()
+                ?.replace(Regex("[^a-z0-9]+"), "-")
+                ?.trim('-')
+            val nextActive = when {
+                normalizedActive == "dark" || normalizedActive == "light" -> normalizedActive
+                normalizedActive != null && byId.containsKey(normalizedActive) -> normalizedActive
+                !activeTheme.isNullOrBlank() && byId.containsKey(activeTheme) -> activeTheme
+                else -> s.activeThemeId
+            }
             s.copy(installedThemes = byId.values.toList(), activeThemeId = nextActive)
         }
     }
@@ -157,6 +206,7 @@ class ThemePackRepository(context: Context) {
         val borderSubtle = pick("--border-subtle", "--border", "borderSubtle", fallback = base.borderSubtle)
         val accent = pick("--accent", "--btn-primary-bg", "accent", fallback = base.accent)
         return base.copy(
+            topbarBg = pick("--topbar-bg", "--header-bg", "topbarBg", fallback = base.topbarBg),
             canvasBg = pick("--canvas-bg", "--bg", "canvasBg", fallback = base.canvasBg),
             sidebarBg = pick("--sidebar-bg", "sidebarBg", fallback = base.sidebarBg),
             sidebarActive = pick("--sidebar-active", "sidebarActive", fallback = base.sidebarActive),

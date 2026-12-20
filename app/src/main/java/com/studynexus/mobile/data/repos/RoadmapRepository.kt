@@ -4,14 +4,22 @@ import android.content.ContentValues
 import com.studynexus.core.db.SchemaMigrations
 import com.studynexus.core.parser.MarkdownRoadmapParser
 import com.studynexus.mobile.data.StudyNexusDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 
 data class RoadmapSummaryRow(
     val id: String,
     val name: String,
+    val description: String?,
     val color: String,
     val status: String,
+    val targetDays: Int,
+    val defaultTimerStyle: String,
     val isPinned: Boolean,
     val archivedAt: String?,
     val scratchpad: String?,
@@ -24,6 +32,16 @@ data class MilestoneRow(
     val id: String,
     val dayNumber: Int,
     val title: String,
+    val objective: String? = null,
+    val status: String = "pending",
+    val durationDays: Int = 7,
+)
+
+data class ResourceRow(
+    val id: String,
+    val title: String,
+    val url: String,
+    val type: String,
 )
 
 data class TopicRow(
@@ -40,12 +58,20 @@ data class TopicRow(
 )
 
 class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
+    private val _roadmapVersion = MutableStateFlow(0L)
+    val roadmapVersion: StateFlow<Long> = _roadmapVersion.asStateFlow()
+
+    fun notifyChanged() {
+        _roadmapVersion.value += 1L
+    }
+
     fun listRoadmaps(archived: Boolean): List<RoadmapSummaryRow> {
         val list = mutableListOf<RoadmapSummaryRow>()
         val clause = if (archived) "r.archived_at IS NOT NULL" else "r.archived_at IS NULL"
         dbHelper.readableDatabase.rawQuery(
             """
-            SELECT r.id, r.name, r.color, r.status, r.is_pinned, r.archived_at, r.scratchpad,
+            SELECT r.id, r.name, r.description, r.color, r.status, r.target_days, r.default_timer_style,
+                   r.is_pinned, r.archived_at, r.scratchpad,
                    COUNT(DISTINCT t.id) AS total_topics,
                    COUNT(DISTINCT CASE WHEN t.done = 1 THEN t.id END) AS done_topics,
                    COALESCE((SELECT SUM(s.duration_minutes) FROM session s WHERE s.roadmap_id = r.id), 0) AS logged_mins
@@ -63,14 +89,17 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                     RoadmapSummaryRow(
                         id = c.getString(0),
                         name = c.getString(1),
-                        color = c.getString(2),
-                        status = c.getString(3),
-                        isPinned = c.getInt(4) == 1,
-                        archivedAt = c.getString(5),
-                        scratchpad = c.getString(6),
-                        totalTopics = c.getInt(7),
-                        doneTopics = c.getInt(8),
-                        loggedMinutes = c.getInt(9),
+                        description = c.getString(2),
+                        color = c.getString(3),
+                        status = c.getString(4),
+                        targetDays = c.getInt(5),
+                        defaultTimerStyle = c.getString(6),
+                        isPinned = c.getInt(7) == 1,
+                        archivedAt = c.getString(8),
+                        scratchpad = c.getString(9),
+                        totalTopics = c.getInt(10),
+                        doneTopics = c.getInt(11),
+                        loggedMinutes = c.getInt(12),
                     ),
                 )
             }
@@ -78,7 +107,13 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
         return list
     }
 
-    fun createRoadmap(name: String, color: String = SchemaMigrations.DEFAULT_ROADMAP_COLOR): String {
+    fun createRoadmap(
+        name: String,
+        color: String = SchemaMigrations.DEFAULT_ROADMAP_COLOR,
+        description: String? = null,
+        targetDays: Int = 90,
+        defaultTimerStyle: String = "focus",
+    ): String {
         val id = UUID.randomUUID().toString()
         val milestoneId = UUID.randomUUID().toString()
         val now = Instant.now().toString()
@@ -92,8 +127,11 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                 ContentValues().apply {
                     put("id", id)
                     put("name", name.trim())
+                    put("description", description?.trim()?.takeIf { it.isNotEmpty() })
                     put("color", safeColor)
                     put("status", "active")
+                    put("target_days", targetDays.coerceIn(1, 730))
+                    put("default_timer_style", defaultTimerStyle)
                     put("created_at", now)
                     put("updated_at", now)
                 },
@@ -114,10 +152,17 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
         } finally {
             db.endTransaction()
         }
+        notifyChanged()
         return id
     }
 
-    fun importFromMarkdown(name: String, markdown: String, color: String): String {
+    fun importFromMarkdown(
+        name: String,
+        markdown: String,
+        color: String,
+        targetDays: Int = 90,
+        defaultTimerStyle: String = "focus",
+    ): String {
         val parsed = MarkdownRoadmapParser.parseMarkdownTable(markdown)
         val id = UUID.randomUUID().toString()
         val now = Instant.now().toString()
@@ -133,6 +178,8 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                     put("name", name.trim())
                     put("color", safeColor)
                     put("status", "active")
+                    put("target_days", targetDays.coerceIn(1, 730))
+                    put("default_timer_style", defaultTimerStyle)
                     put("created_at", now)
                     put("updated_at", now)
                 },
@@ -173,20 +220,222 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
         } finally {
             db.endTransaction()
         }
+        notifyChanged()
         return id
     }
 
     fun listMilestones(roadmapId: String): List<MilestoneRow> {
         val list = mutableListOf<MilestoneRow>()
         dbHelper.readableDatabase.rawQuery(
-            "SELECT id, day_number, title FROM milestone WHERE roadmap_id = ? ORDER BY day_number",
+            "SELECT id, day_number, title, objective, status, duration_days FROM milestone WHERE roadmap_id = ? ORDER BY day_number",
             arrayOf(roadmapId),
         ).use { c ->
             while (c.moveToNext()) {
-                list.add(MilestoneRow(c.getString(0), c.getInt(1), c.getString(2)))
+                list.add(MilestoneRow(c.getString(0), c.getInt(1), c.getString(2), c.getString(3), c.getString(4), c.getInt(5)))
             }
         }
         return list
+    }
+
+    fun addMilestone(
+        roadmapId: String,
+        title: String,
+        objective: String? = null,
+        durationDays: Int = 7,
+        initialTopicsText: String? = null,
+    ) {
+        val now = Instant.now().toString()
+        val db = dbHelper.writableDatabase
+        val nextDay = db.rawQuery(
+            "SELECT COALESCE(MAX(day_number), 0) + 1 FROM milestone WHERE roadmap_id = ?",
+            arrayOf(roadmapId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 1 }
+        val msId = UUID.randomUUID().toString()
+        db.beginTransactionNonExclusive()
+        try {
+            db.insertOrThrow(
+                "milestone",
+                null,
+                ContentValues().apply {
+                    put("id", msId)
+                    put("roadmap_id", roadmapId)
+                    put("day_number", nextDay)
+                    put("title", title.trim().ifEmpty { "Day $nextDay" })
+                    put("objective", objective?.takeIf { it.isNotBlank() })
+                    put("duration_days", durationDays.coerceAtLeast(1))
+                    put("created_at", now)
+                    put("updated_at", now)
+                },
+            )
+            initialTopicsText?.split(',', ';', '\n')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?.forEachIndexed { idx, topicTitle ->
+                    db.insertOrThrow(
+                        "topic",
+                        null,
+                        ContentValues().apply {
+                            put("id", UUID.randomUUID().toString())
+                            put("milestone_id", msId)
+                            put("title", topicTitle)
+                            put("done", 0)
+                            put("position", idx)
+                            put("created_at", now)
+                            put("updated_at", now)
+                        },
+                    )
+                }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    fun moveMilestoneOrder(roadmapId: String, milestoneId: String, delta: Int) {
+        val list = listMilestones(roadmapId)
+        val idx = list.indexOfFirst { it.id == milestoneId }
+        val swapIdx = idx + delta
+        if (idx < 0 || swapIdx !in list.indices) return
+        val a = list[idx]
+        val b = list[swapIdx]
+        val db = dbHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            db.update("milestone", ContentValues().apply { put("day_number", b.dayNumber) }, "id = ?", arrayOf(a.id))
+            db.update("milestone", ContentValues().apply { put("day_number", a.dayNumber) }, "id = ?", arrayOf(b.id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    fun updateRoadmapDetails(
+        roadmapId: String,
+        name: String,
+        description: String?,
+        targetDays: Int,
+        defaultTimerStyle: String,
+    ) {
+        dbHelper.writableDatabase.update(
+            "roadmap",
+            ContentValues().apply {
+                put("name", name.trim().ifEmpty { "Roadmap" })
+                put("description", description?.trim()?.takeIf { it.isNotEmpty() })
+                put("target_days", targetDays.coerceIn(1, 730))
+                put("default_timer_style", defaultTimerStyle)
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(roadmapId),
+        )
+        notifyChanged()
+    }
+
+    fun addTopicToMilestone(milestoneId: String, title: String) {
+        val now = Instant.now().toString()
+        val nextPos = dbHelper.readableDatabase.rawQuery(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM topic WHERE milestone_id = ?",
+            arrayOf(milestoneId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        dbHelper.writableDatabase.insertOrThrow(
+            "topic",
+            null,
+            ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("milestone_id", milestoneId)
+                put("title", title.trim())
+                put("done", 0)
+                put("position", nextPos)
+                put("created_at", now)
+                put("updated_at", now)
+            },
+        )
+        recomputeMilestoneStatus(milestoneId)
+        notifyChanged()
+    }
+
+    fun renameTopic(topicId: String, title: String) {
+        dbHelper.writableDatabase.update(
+            "topic",
+            ContentValues().apply {
+                put("title", title.trim().ifEmpty { "Topic" })
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(topicId),
+        )
+        notifyChanged()
+    }
+
+    fun updateResource(resourceId: String, title: String, url: String, type: String) {
+        dbHelper.writableDatabase.update(
+            "resource",
+            ContentValues().apply {
+                put("title", title.trim())
+                put("url", url.trim())
+                put("type", type)
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(resourceId),
+        )
+        notifyChanged()
+    }
+
+    fun updateMilestone(milestoneId: String, title: String, objective: String?, durationDays: Int) {
+        dbHelper.writableDatabase.update(
+            "milestone",
+            ContentValues().apply {
+                put("title", title.trim().ifEmpty { "Milestone" })
+                put("objective", objective?.takeIf { it.isNotBlank() })
+                put("duration_days", durationDays.coerceAtLeast(1))
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(milestoneId),
+        )
+        notifyChanged()
+    }
+
+    fun deleteMilestone(milestoneId: String) {
+        dbHelper.writableDatabase.delete("milestone", "id = ?", arrayOf(milestoneId))
+        notifyChanged()
+    }
+
+    fun listResources(roadmapId: String): List<ResourceRow> {
+        val list = mutableListOf<ResourceRow>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT id, title, url, type FROM resource WHERE roadmap_id = ? ORDER BY created_at DESC",
+            arrayOf(roadmapId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(ResourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3)))
+            }
+        }
+        return list
+    }
+
+    fun addResource(roadmapId: String, title: String, url: String, type: String = "link") {
+        val now = Instant.now().toString()
+        dbHelper.writableDatabase.insertOrThrow(
+            "resource",
+            null,
+            ContentValues().apply {
+                put("id", UUID.randomUUID().toString())
+                put("roadmap_id", roadmapId)
+                put("title", title.trim())
+                put("url", url.trim())
+                put("type", type)
+                put("created_at", now)
+                put("updated_at", now)
+            },
+        )
+        notifyChanged()
+    }
+
+    fun deleteResource(resourceId: String) {
+        dbHelper.writableDatabase.delete("resource", "id = ?", arrayOf(resourceId))
+        notifyChanged()
     }
 
     fun listTopicsForRoadmap(roadmapId: String): List<TopicRow> {
@@ -230,6 +479,11 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             arrayOf(roadmapId),
         ).use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return
 
+        val nextPos = dbHelper.readableDatabase.rawQuery(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM topic WHERE milestone_id = ?",
+            arrayOf(milestoneId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
         dbHelper.writableDatabase.insertOrThrow(
             "topic",
             null,
@@ -238,16 +492,22 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                 put("milestone_id", milestoneId)
                 put("title", title.trim())
                 put("done", 0)
-                put("position", 0)
+                put("position", nextPos)
                 put("created_at", now)
                 put("updated_at", now)
             },
         )
+        recomputeMilestoneStatus(milestoneId)
+        notifyChanged()
     }
 
     fun toggleTopicDone(topicId: String, done: Boolean) {
         val now = Instant.now().toString()
-        dbHelper.writableDatabase.update(
+        val db = dbHelper.writableDatabase
+        val milestoneId = db.rawQuery("SELECT milestone_id FROM topic WHERE id = ?", arrayOf(topicId)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+        db.update(
             "topic",
             ContentValues().apply {
                 put("done", if (done) 1 else 0)
@@ -257,36 +517,100 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(topicId),
         )
+        if (milestoneId != null) {
+            recomputeMilestoneStatus(milestoneId)
+        }
+        notifyChanged()
+    }
+
+    private fun recomputeMilestoneStatus(milestoneId: String) {
+        val db = dbHelper.writableDatabase
+        val (total, doneCount) = db.rawQuery(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) FROM topic WHERE milestone_id = ?",
+            arrayOf(milestoneId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getInt(1) else 0 to 0 }
+        val status = when {
+            total == 0 || doneCount == 0 -> "pending"
+            doneCount >= total -> "completed"
+            else -> "partial"
+        }
+        val now = Instant.now().toString()
+        db.update(
+            "milestone",
+            ContentValues().apply {
+                put("status", status)
+                put("completed_at", if (status == "completed") now else null)
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(milestoneId),
+        )
     }
 
     fun moveTopicOrder(topicId: String, delta: Int) {
         val db = dbHelper.writableDatabase
-        db.rawQuery("SELECT position FROM topic WHERE id = ?", arrayOf(topicId)).use { c ->
-            if (c.moveToFirst()) {
-                val nextPos = (c.getInt(0) + delta).coerceAtLeast(0)
+        val milestoneId = db.rawQuery("SELECT milestone_id FROM topic WHERE id = ?", arrayOf(topicId)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: return
+
+        val orderedIds = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT id FROM topic WHERE milestone_id = ? ORDER BY position ASC, created_at ASC",
+            arrayOf(milestoneId),
+        ).use { c ->
+            while (c.moveToNext()) orderedIds.add(c.getString(0))
+        }
+        val idx = orderedIds.indexOf(topicId)
+        val swapIdx = idx + delta
+        if (idx < 0 || swapIdx !in orderedIds.indices) return
+        val tmp = orderedIds[idx]
+        orderedIds[idx] = orderedIds[swapIdx]
+        orderedIds[swapIdx] = tmp
+
+        val now = Instant.now().toString()
+        db.beginTransactionNonExclusive()
+        try {
+            orderedIds.forEachIndexed { pos, id ->
                 db.update(
                     "topic",
                     ContentValues().apply {
-                        put("position", nextPos)
-                        put("updated_at", Instant.now().toString())
+                        put("position", pos)
+                        put("updated_at", now)
                     },
                     "id = ?",
-                    arrayOf(topicId),
+                    arrayOf(id),
                 )
             }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
+        notifyChanged()
     }
 
     fun moveTopicToMilestone(topicId: String, targetMilestoneId: String) {
-        dbHelper.writableDatabase.update(
+        val now = Instant.now().toString()
+        val db = dbHelper.writableDatabase
+        val oldMilestoneId = db.rawQuery("SELECT milestone_id FROM topic WHERE id = ?", arrayOf(topicId)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+        val nextPos = db.rawQuery(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM topic WHERE milestone_id = ?",
+            arrayOf(targetMilestoneId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        db.update(
             "topic",
             ContentValues().apply {
                 put("milestone_id", targetMilestoneId)
-                put("updated_at", Instant.now().toString())
+                put("position", nextPos)
+                put("updated_at", now)
             },
             "id = ?",
             arrayOf(topicId),
         )
+        oldMilestoneId?.let { recomputeMilestoneStatus(it) }
+        recomputeMilestoneStatus(targetMilestoneId)
+        notifyChanged()
     }
 
     fun updateTopicNotes(topicId: String, notes: String?, resourcesJson: String) {
@@ -300,10 +624,17 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(topicId),
         )
+        notifyChanged()
     }
 
     fun deleteTopic(topicId: String) {
-        dbHelper.writableDatabase.delete("topic", "id = ?", arrayOf(topicId))
+        val db = dbHelper.writableDatabase
+        val milestoneId = db.rawQuery("SELECT milestone_id FROM topic WHERE id = ?", arrayOf(topicId)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+        db.delete("topic", "id = ?", arrayOf(topicId))
+        milestoneId?.let { recomputeMilestoneStatus(it) }
+        notifyChanged()
     }
 
     fun togglePinned(roadmapId: String, pinned: Boolean) {
@@ -316,6 +647,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(roadmapId),
         )
+        notifyChanged()
     }
 
     fun setArchived(roadmapId: String, archived: Boolean) {
@@ -329,10 +661,33 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(roadmapId),
         )
+        notifyChanged()
+    }
+
+    fun updateStatus(roadmapId: String, status: String) {
+        dbHelper.writableDatabase.update(
+            "roadmap",
+            ContentValues().apply {
+                put("status", status)
+                put("updated_at", Instant.now().toString())
+            },
+            "id = ?",
+            arrayOf(roadmapId),
+        )
+        notifyChanged()
     }
 
     fun deleteRoadmap(roadmapId: String) {
-        dbHelper.writableDatabase.delete("roadmap", "id = ?", arrayOf(roadmapId))
+        val db = dbHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            db.execSQL("UPDATE session SET roadmap_id = NULL, topic_id = NULL WHERE roadmap_id = ?", arrayOf(roadmapId))
+            db.delete("roadmap", "id = ?", arrayOf(roadmapId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
     }
 
     fun saveScratchpad(roadmapId: String, text: String) {
@@ -345,7 +700,10 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(roadmapId),
         )
+        notifyChanged()
     }
+
+    suspend fun <T> io(block: RoadmapRepository.() -> T): T = withContext(Dispatchers.IO) { block() }
 
     fun buildStudySheetMarkdown(roadmap: RoadmapSummaryRow): String {
         val topics = listTopicsForRoadmap(roadmap.id)

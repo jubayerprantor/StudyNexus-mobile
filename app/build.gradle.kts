@@ -15,8 +15,19 @@ android {
         applicationId = "com.studynexus.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        val appVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+        val appVersionName = System.getenv("APP_VERSION_NAME")
+            ?.trim()
+            ?.removePrefix("v")
+            ?.takeIf { it.isNotBlank() }
+            ?: "0.1.0-beta.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
+
+        val gdriveClientId = System.getenv("GDRIVE_CLIENT_ID")
+            ?: System.getenv("EXPO_PUBLIC_GDRIVE_CLIENT_ID")
+            ?: ""
+        buildConfigField("String", "GDRIVE_CLIENT_ID", "\"$gdriveClientId\"")
     }
 
     signingConfigs {

@@ -4,6 +4,11 @@ import android.content.ContentValues
 import com.studynexus.core.calendar.IcsEngine
 import com.studynexus.core.calendar.IcsOccurrence
 import com.studynexus.mobile.data.StudyNexusDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -16,13 +21,21 @@ data class CalendarSourceRow(
     val rawIcs: String?,
     val color: String,
     val active: Boolean,
+    val lastSyncedAt: String? = null,
 )
 
 class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
+    private val _timetableVersion = MutableStateFlow(0L)
+    val timetableVersion: StateFlow<Long> = _timetableVersion.asStateFlow()
+
+    fun notifyChanged() {
+        _timetableVersion.value += 1L
+    }
+
     fun listCalendarSources(): List<CalendarSourceRow> {
         val list = mutableListOf<CalendarSourceRow>()
         dbHelper.readableDatabase.rawQuery(
-            "SELECT id, name, source_kind, ical_url, raw_ics, color, active FROM calendar_source ORDER BY created_at DESC",
+            "SELECT id, name, source_kind, ical_url, raw_ics, color, active, last_synced_at FROM calendar_source ORDER BY created_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -35,6 +48,7 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
                         rawIcs = c.getString(4),
                         color = c.getString(5),
                         active = c.getInt(6) == 1,
+                        lastSyncedAt = c.getString(7),
                     ),
                 )
             }
@@ -60,6 +74,7 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
                 put("updated_at", now)
             },
         )
+        notifyChanged()
     }
 
     fun toggleSourceActive(id: String, active: Boolean) {
@@ -72,6 +87,7 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(id),
         )
+        notifyChanged()
     }
 
     fun updateSourceIcs(id: String, rawIcs: String) {
@@ -86,10 +102,12 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
             "id = ?",
             arrayOf(id),
         )
+        notifyChanged()
     }
 
     fun deleteSource(id: String) {
         dbHelper.writableDatabase.delete("calendar_source", "id = ?", arrayOf(id))
+        notifyChanged()
     }
 
     fun bulkDeleteSchedules(ids: List<String>) {
@@ -102,7 +120,10 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
         } finally {
             db.endTransaction()
         }
+        notifyChanged()
     }
+
+    suspend fun <T> io(block: TimetableRepository.() -> T): T = withContext(Dispatchers.IO) { block() }
 
     fun expandActiveIcsOccurrences(start: LocalDate, end: LocalDate, timezone: String): List<IcsOccurrence> {
         val out = mutableListOf<IcsOccurrence>()

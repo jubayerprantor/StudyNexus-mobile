@@ -7,6 +7,9 @@ import com.studynexus.core.backup.BackupValidator
 import com.studynexus.core.backup.DesktopBackup
 import com.studynexus.mobile.data.StudyNexusDatabase
 import com.studynexus.mobile.ui.theme.SnThemePack
+import com.studynexus.mobile.ui.theme.SnThemeValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,13 +17,16 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.time.Instant
 
 enum class BackupImportMode {
@@ -28,35 +34,168 @@ enum class BackupImportMode {
     REPLACE,
 }
 
+data class BackupCounts(
+    val roadmaps: Int = 0,
+    val topics: Int = 0,
+    val sessions: Int = 0,
+    val schedules: Int = 0,
+    val oneOffTasks: Int = 0,
+) {
+    fun format(): String = "$roadmaps roadmaps · $topics topics · $sessions sessions · $schedules schedules · $oneOffTasks tasks"
+}
+
+data class BackupImportSummary(
+    val mode: BackupImportMode,
+    val subjectsImported: Int = 0,
+    val roadmapsImported: Int = 0,
+    val milestonesImported: Int = 0,
+    val topicsImported: Int = 0,
+    val sessionsImported: Int = 0,
+    val schedulesImported: Int = 0,
+    val oneOffTasksImported: Int = 0,
+    val calendarSourcesImported: Int = 0,
+) {
+    fun format(): String =
+        "$roadmapsImported roadmaps · $topicsImported topics · $sessionsImported sessions · $schedulesImported schedules · $oneOffTasksImported tasks"
+}
+
 class BackupRepository(
     private val dbHelper: StudyNexusDatabase,
     private val settingsRepo: SettingsRepository,
     private val sessionRepo: SessionRepository,
+    private val todayRepo: TodayRepository? = null,
+    private val roadmapRepo: RoadmapRepository? = null,
+    private val timetableRepo: TimetableRepository? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    suspend fun <T> io(block: BackupRepository.() -> T): T = withContext(Dispatchers.IO) { block() }
+
+    fun localCounts(): BackupCounts {
+        val db = dbHelper.readableDatabase
+        fun count(table: String): Int = db.rawQuery("SELECT COUNT(*) FROM $table", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        return BackupCounts(
+            roadmaps = count("roadmap"),
+            topics = count("topic"),
+            sessions = count("session"),
+            schedules = count("schedule"),
+            oneOffTasks = count("one_off_task"),
+        )
+    }
+
+    fun inspectBackupCounts(rawJson: String): BackupCounts {
+        val backup = BackupValidator.parseAndValidate(rawJson)
+        val topicsCount = backup.roadmaps.sumOf { rmEl ->
+            val ms = rmEl.jsonObject["milestones"]?.takeIf { it is JsonArray }?.jsonArray ?: return@sumOf 0
+            ms.sumOf { msEl ->
+                msEl.jsonObject["topics"]?.takeIf { it is JsonArray }?.jsonArray?.size ?: 0
+            }
+        }
+        return BackupCounts(
+            roadmaps = backup.roadmaps.size,
+            topics = topicsCount,
+            sessions = backup.sessions.size,
+            schedules = backup.schedules.size,
+            oneOffTasks = backup.oneOffTasks.size,
+        )
+    }
+
+    /**
+     * Exports the local SQLite DB in 100% Desktop-compatible `studynexus-desktop-1.0` format:
+     * camelCase keys, JSON booleans, nested `RoadmapDetail { roadmap, milestones, resources }`,
+     * `topic.resources` array, and `streakPolicyHistory[].restWeekdays` array.
+     */
     fun exportDesktopBackup(
         syncThemes: Boolean,
         customThemes: List<SnThemePack> = emptyList(),
         activeTheme: String? = null,
     ): String {
         val db = dbHelper.readableDatabase
-        val settingsObj = queryAsJsonObjects(db, "SELECT * FROM settings LIMIT 1").firstOrNull()
-            ?: buildJsonObject {}
+        val settingsBoolCols = setOf("strict_focus", "auto_consume_freeze", "auto_start_pomodoro", "show_quote")
+        val settingsObj = queryAsCamelJsonObjects(
+            db,
+            "SELECT * FROM settings WHERE singleton_guard = 1 LIMIT 1",
+            boolCols = settingsBoolCols,
+            skipCols = setOf("singleton_guard"),
+        ).firstOrNull() ?: buildJsonObject {}
 
-        val roadmaps = queryAsJsonObjects(db, "SELECT * FROM roadmap").map { rm ->
+        val roadmaps = queryAsCamelJsonObjects(
+            db,
+            "SELECT * FROM roadmap ORDER BY created_at ASC",
+            boolCols = setOf("is_pinned"),
+        ).map { rm ->
             val rmId = rm["id"]?.jsonPrimitive?.content ?: ""
-            val milestones = queryAsJsonObjects(db, "SELECT * FROM milestone WHERE roadmap_id = ?", arrayOf(rmId)).map { ms ->
+            val milestones = queryAsCamelJsonObjects(
+                db,
+                "SELECT * FROM milestone WHERE roadmap_id = ? ORDER BY day_number ASC",
+                arrayOf(rmId),
+            ).map { ms ->
                 val msId = ms["id"]?.jsonPrimitive?.content ?: ""
-                val topics = queryAsJsonObjects(db, "SELECT * FROM topic WHERE milestone_id = ?", arrayOf(msId))
-                JsonObject(ms + ("topics" to JsonArray(topics)))
+                val topics = queryAsCamelJsonObjects(
+                    db,
+                    "SELECT * FROM topic WHERE milestone_id = ? ORDER BY position ASC",
+                    arrayOf(msId),
+                    boolCols = setOf("done"),
+                ).map { t ->
+                    val rawRes = t["resourcesJson"]?.jsonPrimitive?.content ?: "[]"
+                    val parsedRes = runCatching { json.parseToJsonElement(rawRes).jsonArray }
+                        .getOrDefault(JsonArray(emptyList()))
+                    JsonObject(t.filterKeys { it != "resourcesJson" } + ("resources" to parsedRes))
+                }
+                val msLogged = topics.sumOf { it["loggedMinutes"]?.jsonPrimitive?.longOrNull ?: 0L }
+                JsonObject(ms + ("loggedMinutes" to JsonPrimitive(msLogged)) + ("topics" to JsonArray(topics)))
             }
-            val resources = queryAsJsonObjects(db, "SELECT * FROM resource WHERE roadmap_id = ?", arrayOf(rmId))
-            JsonObject(rm + ("milestones" to JsonArray(milestones)) + ("resources" to JsonArray(resources)))
+            val totalMilestones = milestones.size
+            val completedMilestones = milestones.count { it["status"]?.jsonPrimitive?.content == "completed" }
+            val totalTopics = milestones.sumOf { it["topics"]?.jsonArray?.size ?: 0 }
+            val completedTopics = milestones.sumOf { ms ->
+                ms["topics"]?.jsonArray?.count { it.jsonObject["done"]?.jsonPrimitive?.booleanOrNull == true } ?: 0
+            }
+            val totalMinutes = db.rawQuery(
+                "SELECT COALESCE(SUM(duration_minutes), 0) FROM session WHERE roadmap_id = ?",
+                arrayOf(rmId),
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+
+            val rmWithSummary = JsonObject(
+                rm + mapOf(
+                    "totalMilestones" to JsonPrimitive(totalMilestones),
+                    "completedMilestones" to JsonPrimitive(completedMilestones),
+                    "totalTopics" to JsonPrimitive(totalTopics),
+                    "completedTopics" to JsonPrimitive(completedTopics),
+                    "totalMinutes" to JsonPrimitive(totalMinutes),
+                ),
+            )
+            val resources = queryAsCamelJsonObjects(
+                db,
+                "SELECT * FROM resource WHERE roadmap_id = ? ORDER BY created_at ASC",
+                arrayOf(rmId),
+            )
+            buildJsonObject {
+                put("roadmap", rmWithSummary)
+                put("milestones", JsonArray(milestones))
+                put("resources", JsonArray(resources))
+            }
+        }
+
+        val policyHistory = queryAsCamelJsonObjects(
+            db,
+            "SELECT * FROM streak_policy_history ORDER BY effective_from ASC",
+        ).map { pol ->
+            val rawRest = pol["restWeekdaysJson"]?.jsonPrimitive?.content ?: "[]"
+            val parsedRest = runCatching { json.parseToJsonElement(rawRest).jsonArray }
+                .getOrDefault(buildJsonArray {})
+            JsonObject(pol.filterKeys { it != "restWeekdaysJson" } + ("restWeekdays" to parsedRest))
         }
 
         val themeElements = if (syncThemes) {
-            customThemes.map { json.parseToJsonElement(json.encodeToString(SnThemePack.serializer(), it)) }
+            customThemes.map { pack ->
+                buildJsonObject {
+                    put("filename", "${pack.id}.sntheme")
+                    put("content", json.encodeToString(SnThemePack.serializer(), pack))
+                }
+            }
         } else {
             null
         }
@@ -65,15 +204,19 @@ class BackupRepository(
             version = BackupValidator.DESKTOP_BACKUP_VERSION,
             exportedAt = Instant.now().toString(),
             settings = settingsObj,
-            subjects = queryAsJsonObjects(db, "SELECT * FROM subject"),
+            subjects = queryAsCamelJsonObjects(db, "SELECT * FROM subject ORDER BY created_at ASC"),
             roadmaps = roadmaps,
-            sessions = queryAsJsonObjects(db, "SELECT * FROM session"),
-            schedules = queryAsJsonObjects(db, "SELECT * FROM schedule"),
-            scheduleCompletions = queryAsJsonObjects(db, "SELECT * FROM schedule_completion"),
-            oneOffTasks = queryAsJsonObjects(db, "SELECT * FROM one_off_task"),
-            calendarSources = queryAsJsonObjects(db, "SELECT * FROM calendar_source"),
-            freezeEvents = queryAsJsonObjects(db, "SELECT * FROM freeze_event"),
-            streakPolicyHistory = queryAsJsonObjects(db, "SELECT * FROM streak_policy_history"),
+            sessions = queryAsCamelJsonObjects(db, "SELECT * FROM session ORDER BY created_at DESC"),
+            schedules = queryAsCamelJsonObjects(db, "SELECT * FROM schedule ORDER BY created_at ASC"),
+            scheduleCompletions = queryAsCamelJsonObjects(db, "SELECT * FROM schedule_completion ORDER BY created_at ASC"),
+            oneOffTasks = queryAsCamelJsonObjects(db, "SELECT * FROM one_off_task ORDER BY created_at ASC"),
+            calendarSources = queryAsCamelJsonObjects(
+                db,
+                "SELECT * FROM calendar_source ORDER BY created_at ASC",
+                boolCols = setOf("active"),
+            ),
+            freezeEvents = queryAsCamelJsonObjects(db, "SELECT * FROM freeze_event ORDER BY created_at ASC"),
+            streakPolicyHistory = policyHistory,
             customThemes = themeElements,
             activeTheme = if (syncThemes) activeTheme else null,
         )
@@ -82,6 +225,7 @@ class BackupRepository(
 
     /**
      * Pre-validates JSON, then transactionally inserts/upserts all `studynexus-desktop-1.0` entities.
+     * Supports Desktop's nested `RoadmapDetail { roadmap, milestones, resources }` AND flat legacy Mobile exports.
      * Any SQL/schema error rolls back cleanly without partial writes.
      */
     fun importDesktopBackup(
@@ -89,22 +233,37 @@ class BackupRepository(
         mode: BackupImportMode,
         syncThemes: Boolean,
         onThemesRestored: (customThemes: List<SnThemePack>, activeTheme: String?) -> Unit = { _, _ -> },
-    ): DesktopBackup {
+    ): BackupImportSummary {
         val backup = BackupValidator.parseAndValidate(rawJson)
         val db = dbHelper.writableDatabase
-        val conflictAlg = if (mode == BackupImportMode.REPLACE) SQLiteDatabase.CONFLICT_REPLACE else SQLiteDatabase.CONFLICT_IGNORE
+        val conflictAlg = if (mode == BackupImportMode.REPLACE) {
+            SQLiteDatabase.CONFLICT_REPLACE
+        } else {
+            SQLiteDatabase.CONFLICT_IGNORE
+        }
+
+        var subjectsImported = 0
+        var roadmapsImported = 0
+        var milestonesImported = 0
+        var topicsImported = 0
+        var sessionsImported = 0
+        var schedulesImported = 0
+        var oneOffTasksImported = 0
+        var calendarSourcesImported = 0
 
         db.beginTransactionNonExclusive()
         try {
             if (mode == BackupImportMode.REPLACE) {
                 listOf(
+                    "timer_checkpoint",
                     "schedule_completion",
                     "schedule",
                     "one_off_task",
                     "calendar_event",
                     "calendar_source",
-                    "freeze_event",
                     "session",
+                    "freeze_event",
+                    "streak_policy_history",
                     "resource",
                     "topic",
                     "milestone",
@@ -116,35 +275,141 @@ class BackupRepository(
             }
 
             if (backup.settings is JsonObject && mode == BackupImportMode.REPLACE) {
-                insertJsonRow(db, "settings", backup.settings.jsonObject, SQLiteDatabase.CONFLICT_REPLACE, skipKeys = setOf("singleton_guard"))
+                updateSettingsFromJson(db, backup.settings.jsonObject)
             }
 
             backup.subjects.forEach { el ->
-                insertJsonRow(db, "subject", el.jsonObject, conflictAlg)
+                if (insertJsonRow(db, "subject", el.jsonObject, conflictAlg) > 0) subjectsImported++
             }
 
             backup.roadmaps.forEach { el ->
                 val obj = el.jsonObject
-                insertJsonRow(db, "roadmap", obj, conflictAlg, skipKeys = setOf("milestones", "resources"))
-                obj["milestones"]?.jsonArray?.forEach { msEl ->
+                // Desktop wraps roadmap columns inside `obj["roadmap"]`; fall back to flat object for legacy exports.
+                val rmObj = obj["roadmap"]?.takeIf { it is JsonObject }?.jsonObject ?: obj
+                if (insertJsonRow(
+                        db = db,
+                        table = "roadmap",
+                        obj = rmObj,
+                        conflictAlgorithm = conflictAlg,
+                        skipKeys = setOf(
+                            "milestones",
+                            "resources",
+                            "totalMilestones",
+                            "completedMilestones",
+                            "totalTopics",
+                            "completedTopics",
+                            "totalMinutes",
+                            "total_milestones",
+                            "completed_milestones",
+                            "total_topics",
+                            "completed_topics",
+                            "total_minutes",
+                        ),
+                    ) > 0
+                ) {
+                    roadmapsImported++
+                }
+
+                obj["milestones"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { msEl ->
                     val msObj = msEl.jsonObject
-                    insertJsonRow(db, "milestone", msObj, conflictAlg, skipKeys = setOf("topics"))
-                    msObj["topics"]?.jsonArray?.forEach { tEl ->
-                        insertJsonRow(db, "topic", tEl.jsonObject, conflictAlg)
+                    if (insertJsonRow(
+                            db = db,
+                            table = "milestone",
+                            obj = msObj,
+                            conflictAlgorithm = conflictAlg,
+                            skipKeys = setOf("topics", "loggedMinutes", "logged_minutes"),
+                        ) > 0
+                    ) {
+                        milestonesImported++
+                    }
+                    msObj["topics"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { tEl ->
+                        val tObj = tEl.jsonObject
+                        val resourcesJsonVal = when {
+                            tObj["resources"] is JsonArray -> tObj["resources"]!!.toString()
+                            tObj["resourcesJson"] is JsonPrimitive -> tObj["resourcesJson"]!!.jsonPrimitive.content
+                            tObj["resources_json"] is JsonPrimitive -> tObj["resources_json"]!!.jsonPrimitive.content
+                            else -> "[]"
+                        }
+                        if (insertJsonRow(
+                                db = db,
+                                table = "topic",
+                                obj = tObj,
+                                conflictAlgorithm = conflictAlg,
+                                skipKeys = setOf("resources", "loggedMinutes", "logged_minutes", "resourcesJson", "resources_json"),
+                                extraValues = mapOf("resources_json" to resourcesJsonVal),
+                            ) > 0
+                        ) {
+                            topicsImported++
+                        }
                     }
                 }
-                obj["resources"]?.jsonArray?.forEach { rEl ->
+
+                obj["resources"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { rEl ->
                     insertJsonRow(db, "resource", rEl.jsonObject, conflictAlg)
                 }
             }
 
-            backup.sessions.forEach { el -> insertJsonRow(db, "session", el.jsonObject, conflictAlg) }
-            backup.schedules.forEach { el -> insertJsonRow(db, "schedule", el.jsonObject, conflictAlg) }
-            backup.scheduleCompletions.forEach { el -> insertJsonRow(db, "schedule_completion", el.jsonObject, conflictAlg) }
-            backup.oneOffTasks.forEach { el -> insertJsonRow(db, "one_off_task", el.jsonObject, conflictAlg) }
-            backup.calendarSources.forEach { el -> insertJsonRow(db, "calendar_source", el.jsonObject, conflictAlg) }
-            backup.freezeEvents.forEach { el -> insertJsonRow(db, "freeze_event", el.jsonObject, conflictAlg) }
-            backup.streakPolicyHistory.forEach { el -> insertJsonRow(db, "streak_policy_history", el.jsonObject, conflictAlg) }
+            backup.sessions.forEach { el ->
+                if (insertJsonRow(db, "session", el.jsonObject, conflictAlg) > 0) sessionsImported++
+            }
+            backup.schedules.forEach { el ->
+                if (insertJsonRow(db, "schedule", el.jsonObject, conflictAlg) > 0) schedulesImported++
+            }
+            backup.scheduleCompletions.forEach { el ->
+                insertJsonRow(db, "schedule_completion", el.jsonObject, conflictAlg)
+            }
+            backup.oneOffTasks.forEach { el ->
+                if (insertJsonRow(db, "one_off_task", el.jsonObject, conflictAlg) > 0) oneOffTasksImported++
+            }
+            backup.calendarSources.forEach { el ->
+                if (insertJsonRow(db, "calendar_source", el.jsonObject, conflictAlg) > 0) calendarSourcesImported++
+            }
+            backup.freezeEvents.forEach { el ->
+                insertJsonRow(db, "freeze_event", el.jsonObject, conflictAlg)
+            }
+
+            if (backup.streakPolicyHistory.isEmpty()) {
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO streak_policy_history
+                        (id, effective_from, streak_mode, min_daily_minutes, rest_weekdays_json, created_at)
+                    VALUES ('baseline', '1970-01-01', 'standard', 15, '[]', '1970-01-01T00:00:00Z')
+                    """.trimIndent(),
+                )
+            } else {
+                backup.streakPolicyHistory.forEach { el ->
+                    val polObj = el.jsonObject
+                    val restJson = when {
+                        polObj["restWeekdays"] is JsonArray -> polObj["restWeekdays"]!!.toString()
+                        polObj["rest_weekdays"] is JsonArray -> polObj["rest_weekdays"]!!.toString()
+                        polObj["restWeekdaysJson"] is JsonPrimitive -> polObj["restWeekdaysJson"]!!.jsonPrimitive.content
+                        polObj["rest_weekdays_json"] is JsonPrimitive -> polObj["rest_weekdays_json"]!!.jsonPrimitive.content
+                        else -> "[]"
+                    }
+                    val rawMode = polObj["streakMode"]?.jsonPrimitive?.content
+                        ?: polObj["streak_mode"]?.jsonPrimitive?.content
+                        ?: "standard"
+                    val safeMode = when (rawMode) {
+                        "standard", "strict", "flexible" -> rawMode
+                        else -> "standard"
+                    }
+                    val rawMin = polObj["minDailyMinutes"]?.jsonPrimitive?.intOrNull
+                        ?: polObj["min_daily_minutes"]?.jsonPrimitive?.intOrNull
+                        ?: 15
+                    insertJsonRow(
+                        db = db,
+                        table = "streak_policy_history",
+                        obj = polObj,
+                        conflictAlgorithm = conflictAlg,
+                        skipKeys = setOf("restWeekdays", "rest_weekdays", "restWeekdaysJson", "rest_weekdays_json", "streakMode", "streak_mode", "minDailyMinutes", "min_daily_minutes"),
+                        extraValues = mapOf(
+                            "streak_mode" to safeMode,
+                            "min_daily_minutes" to rawMin.coerceAtLeast(10),
+                            "rest_weekdays_json" to restJson,
+                        ),
+                    )
+                }
+            }
 
             db.setTransactionSuccessful()
         } finally {
@@ -153,13 +418,117 @@ class BackupRepository(
 
         if (syncThemes) {
             val parsedThemes = backup.customThemes.orEmpty().mapNotNull { el ->
-                runCatching { json.decodeFromJsonElement(SnThemePack.serializer(), el) }.getOrNull()
+                runCatching {
+                    val obj = el.jsonObject
+                    val content = obj["content"]?.jsonPrimitive?.contentOrNull
+                    if (content != null) {
+                        val filename = obj["filename"]?.jsonPrimitive?.contentOrNull
+                        SnThemeValidator.parseAndValidate(content, filename)
+                    } else {
+                        json.decodeFromJsonElement(SnThemePack.serializer(), el)
+                    }
+                }.getOrNull()
             }
-            onThemesRestored(parsedThemes, backup.activeTheme)
+            onThemesRestored(parsedThemes, if (mode == BackupImportMode.REPLACE) backup.activeTheme else null)
         }
         settingsRepo.reload()
         sessionRepo.notifyChanged()
-        return backup
+        todayRepo?.notifyChanged()
+        roadmapRepo?.notifyChanged()
+        timetableRepo?.notifyChanged()
+        return BackupImportSummary(
+            mode = mode,
+            subjectsImported = subjectsImported,
+            roadmapsImported = roadmapsImported,
+            milestonesImported = milestonesImported,
+            topicsImported = topicsImported,
+            sessionsImported = sessionsImported,
+            schedulesImported = schedulesImported,
+            oneOffTasksImported = oneOffTasksImported,
+            calendarSourcesImported = calendarSourcesImported,
+        )
+    }
+
+    fun clearAllLocalData() {
+        val db = dbHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            listOf(
+                "timer_checkpoint",
+                "schedule_completion",
+                "schedule",
+                "one_off_task",
+                "calendar_event",
+                "calendar_source",
+                "session",
+                "freeze_event",
+                "streak_policy_history",
+                "resource",
+                "topic",
+                "milestone",
+                "roadmap",
+                "subject",
+            ).forEach { table ->
+                db.delete(table, null, null)
+            }
+            val now = Instant.now().toString()
+            val cv = ContentValues().apply {
+                putNull("name")
+                putNull("nickname")
+                put("timezone", "UTC")
+                put("time_format", "12h")
+                put("default_timer_style", "focus")
+                put("focus_duration_mins", 25)
+                put("break_duration_mins", 5)
+                put("strict_focus", 0)
+                put("timer_increment_mins", 10)
+                put("auto_consume_freeze", 1)
+                put("auto_start_pomodoro", 0)
+                put("show_quote", 1)
+                putNull("custom_quote_text")
+                putNull("custom_quote_author")
+                put("dashboard_metric", "topics")
+                put("daily_goal_minutes", 60)
+                put("yearly_goal_hours", 500)
+                put("completed_task_retention", "next_day")
+                put("updated_at", now)
+            }
+            db.update("settings", cv, "singleton_guard = 1", null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        settingsRepo.reload()
+        sessionRepo.notifyChanged()
+        todayRepo?.notifyChanged()
+        roadmapRepo?.notifyChanged()
+        timetableRepo?.notifyChanged()
+    }
+
+    private fun updateSettingsFromJson(db: SQLiteDatabase, obj: JsonObject) {
+        val cols = getTableColumns(db, "settings")
+        val skip = setOf("id", "singleton_guard", "created_at", "createdAt")
+        val values = ContentValues()
+        for ((rawKey, el) in obj) {
+            if (rawKey in skip) continue
+            val snake = camelToSnake(rawKey)
+            val col = when {
+                rawKey in cols -> rawKey
+                snake in cols -> snake
+                else -> continue
+            }
+            if (col == "completed_task_retention") {
+                val ret = if (el is JsonPrimitive && el.isString) el.content else "next_day"
+                values.put(col, if (ret in setOf("next_day", "after_7_days", "never")) ret else "next_day")
+                continue
+            }
+            putJsonElement(values, col, el)
+        }
+        values.put("updated_at", Instant.now().toString())
+        val updated = db.update("settings", values, "singleton_guard = 1", null)
+        if (updated == 0) {
+            insertJsonRow(db, "settings", obj, SQLiteDatabase.CONFLICT_REPLACE, skipKeys = setOf("singleton_guard"))
+        }
     }
 
     private fun insertJsonRow(
@@ -168,7 +537,8 @@ class BackupRepository(
         obj: JsonObject,
         conflictAlgorithm: Int,
         skipKeys: Set<String> = emptySet(),
-    ) {
+        extraValues: Map<String, Any?> = emptyMap(),
+    ): Long {
         val cols = getTableColumns(db, table)
         val values = ContentValues()
         for ((rawKey, el) in obj) {
@@ -179,17 +549,31 @@ class BackupRepository(
                 snake in cols -> snake
                 else -> continue
             }
-            when {
-                el is JsonNull -> values.putNull(col)
-                el is JsonPrimitive && el.isString -> values.put(col, el.content)
-                el is JsonPrimitive && el.booleanOrNull != null -> values.put(col, if (el.booleanOrNull == true) 1 else 0)
-                el is JsonPrimitive && el.longOrNull != null -> values.put(col, el.longOrNull)
-                el is JsonPrimitive && el.doubleOrNull != null -> values.put(col, el.doubleOrNull)
-                else -> values.put(col, el.toString())
+            putJsonElement(values, col, el)
+        }
+        for ((col, v) in extraValues) {
+            if (col !in cols) continue
+            when (v) {
+                null -> values.putNull(col)
+                is String -> values.put(col, v)
+                is Int -> values.put(col, v)
+                is Long -> values.put(col, v)
+                is Boolean -> values.put(col, if (v) 1 else 0)
+                is Double -> values.put(col, v)
             }
         }
-        if (values.size() > 0) {
-            db.insertWithOnConflict(table, null, values, conflictAlgorithm)
+        if (values.size() == 0) return -1L
+        return db.insertWithOnConflict(table, null, values, conflictAlgorithm)
+    }
+
+    private fun putJsonElement(values: ContentValues, col: String, el: JsonElement) {
+        when {
+            el is JsonNull -> values.putNull(col)
+            el is JsonPrimitive && el.isString -> values.put(col, el.content)
+            el is JsonPrimitive && el.booleanOrNull != null -> values.put(col, if (el.booleanOrNull == true) 1 else 0)
+            el is JsonPrimitive && el.longOrNull != null -> values.put(col, el.longOrNull)
+            el is JsonPrimitive && el.doubleOrNull != null -> values.put(col, el.doubleOrNull)
+            else -> values.put(col, el.toString())
         }
     }
 
@@ -206,21 +590,33 @@ class BackupRepository(
     private fun camelToSnake(key: String): String =
         key.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2").lowercase()
 
-    private fun queryAsJsonObjects(db: SQLiteDatabase, sql: String, args: Array<String>? = null): List<JsonObject> {
+    private fun snakeToCamel(key: String): String =
+        Regex("_([a-z])").replace(key) { it.groupValues[1].uppercase() }
+
+    private fun queryAsCamelJsonObjects(
+        db: SQLiteDatabase,
+        sql: String,
+        args: Array<String>? = null,
+        boolCols: Set<String> = emptySet(),
+        skipCols: Set<String> = emptySet(),
+    ): List<JsonObject> {
         val list = mutableListOf<JsonObject>()
         db.rawQuery(sql, args).use { cursor ->
             val colCount = cursor.columnCount
             while (cursor.moveToNext()) {
                 val map = linkedMapOf<String, JsonElement>()
                 for (i in 0 until colCount) {
-                    val key = cursor.getColumnName(i)
-                    val value: JsonElement = when (cursor.getType(i)) {
-                        Cursor.FIELD_TYPE_NULL -> JsonNull
-                        Cursor.FIELD_TYPE_INTEGER -> JsonPrimitive(cursor.getLong(i))
-                        Cursor.FIELD_TYPE_FLOAT -> JsonPrimitive(cursor.getDouble(i))
+                    val colName = cursor.getColumnName(i)
+                    if (colName in skipCols) continue
+                    val jsonKey = snakeToCamel(colName)
+                    val value: JsonElement = when {
+                        cursor.getType(i) == Cursor.FIELD_TYPE_NULL -> JsonNull
+                        colName in boolCols -> JsonPrimitive(cursor.getInt(i) != 0)
+                        cursor.getType(i) == Cursor.FIELD_TYPE_INTEGER -> JsonPrimitive(cursor.getLong(i))
+                        cursor.getType(i) == Cursor.FIELD_TYPE_FLOAT -> JsonPrimitive(cursor.getDouble(i))
                         else -> JsonPrimitive(cursor.getString(i))
                     }
-                    map[key] = value
+                    map[jsonKey] = value
                 }
                 list.add(JsonObject(map))
             }

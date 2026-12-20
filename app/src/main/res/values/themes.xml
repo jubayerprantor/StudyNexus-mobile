@@ -5,6 +5,8 @@
         <item name="android:statusBarColor">@color/canvas_dark</item>
         <item name="android:navigationBarColor">@color/surface_dark</item>
     </style>
+    <color name="topbar_dark">#0F0F0E</color>
     <color name="canvas_dark">#161615</color>
     <color name="surface_dark">#1C1C1A</color>
+    <color name="launcher_white">#FFFFFF</color>
 </resources>
