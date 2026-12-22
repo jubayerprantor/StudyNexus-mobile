@@ -198,7 +198,7 @@ object StrictFocusBlocker {
         onForfeit: () -> Unit,
     ) {
         mainHandler.post {
-            val timeText = "%02d:%02d remaining".format(remainingSecs / 60, remainingSecs % 60)
+            val timeText = "${com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs)} remaining"
             if (overlayView != null) {
                 overlayTitleView?.text = sessionTitle
                 overlayTimerView?.text = timeText

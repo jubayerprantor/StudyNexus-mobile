@@ -216,6 +216,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                     )
                 }
             }
+            recalculateTargetDays(db, id, now)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -260,7 +261,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                     put("id", msId)
                     put("roadmap_id", roadmapId)
                     put("day_number", nextDay)
-                    put("title", title.trim().ifEmpty { "Day $nextDay" })
+                    put("title", title.trim().ifEmpty { "Milestone $nextDay" })
                     put("objective", objective?.takeIf { it.isNotBlank() })
                     put("duration_days", durationDays.coerceAtLeast(1))
                     put("created_at", now)
@@ -283,6 +284,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                         },
                     )
                 }
+            recalculateTargetDays(db, roadmapId, now)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -368,11 +370,13 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     fun updateResource(resourceId: String, title: String, url: String, type: String) {
+        val safeUrl = normalizeSafeHttpUrl(url)
+            ?: throw IllegalArgumentException("Resource URL must start with http:// or https://")
         dbHelper.writableDatabase.update(
             "resource",
             ContentValues().apply {
                 put("title", title.trim())
-                put("url", url.trim())
+                put("url", safeUrl)
                 put("type", type)
                 put("updated_at", Instant.now().toString())
             },
@@ -383,23 +387,74 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     fun updateMilestone(milestoneId: String, title: String, objective: String?, durationDays: Int) {
-        dbHelper.writableDatabase.update(
-            "milestone",
-            ContentValues().apply {
-                put("title", title.trim().ifEmpty { "Milestone" })
-                put("objective", objective?.takeIf { it.isNotBlank() })
-                put("duration_days", durationDays.coerceAtLeast(1))
-                put("updated_at", Instant.now().toString())
-            },
-            "id = ?",
-            arrayOf(milestoneId),
-        )
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        db.beginTransactionNonExclusive()
+        try {
+            val roadmapId = db.rawQuery(
+                "SELECT roadmap_id FROM milestone WHERE id = ?",
+                arrayOf(milestoneId),
+            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+            db.update(
+                "milestone",
+                ContentValues().apply {
+                    put("title", title.trim().ifEmpty { "Milestone" })
+                    put("objective", objective?.takeIf { it.isNotBlank() })
+                    put("duration_days", durationDays.coerceAtLeast(1))
+                    put("updated_at", now)
+                },
+                "id = ?",
+                arrayOf(milestoneId),
+            )
+            if (roadmapId != null) {
+                recalculateTargetDays(db, roadmapId, now)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         notifyChanged()
     }
 
     fun deleteMilestone(milestoneId: String) {
-        dbHelper.writableDatabase.delete("milestone", "id = ?", arrayOf(milestoneId))
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        db.beginTransactionNonExclusive()
+        try {
+            val roadmapId = db.rawQuery(
+                "SELECT roadmap_id FROM milestone WHERE id = ?",
+                arrayOf(milestoneId),
+            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            db.delete("milestone", "id = ?", arrayOf(milestoneId))
+            if (roadmapId != null) {
+                recalculateTargetDays(db, roadmapId, now)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         notifyChanged()
+    }
+
+    private fun recalculateTargetDays(
+        db: android.database.sqlite.SQLiteDatabase,
+        roadmapId: String,
+        now: String,
+    ) {
+        val total = db.rawQuery(
+            "SELECT COALESCE(SUM(MAX(duration_days, 1)), 0) FROM milestone WHERE roadmap_id = ?",
+            arrayOf(roadmapId),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        db.update(
+            "roadmap",
+            ContentValues().apply {
+                put("target_days", total.coerceIn(1, 730))
+                put("updated_at", now)
+            },
+            "id = ?",
+            arrayOf(roadmapId),
+        )
     }
 
     fun listResources(roadmapId: String): List<ResourceRow> {
@@ -416,6 +471,8 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     fun addResource(roadmapId: String, title: String, url: String, type: String = "link") {
+        val safeUrl = normalizeSafeHttpUrl(url)
+            ?: throw IllegalArgumentException("Resource URL must start with http:// or https://")
         val now = Instant.now().toString()
         dbHelper.writableDatabase.insertOrThrow(
             "resource",
@@ -424,7 +481,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                 put("id", UUID.randomUUID().toString())
                 put("roadmap_id", roadmapId)
                 put("title", title.trim())
-                put("url", url.trim())
+                put("url", safeUrl)
                 put("type", type)
                 put("created_at", now)
                 put("updated_at", now)
@@ -500,6 +557,11 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
         recomputeMilestoneStatus(milestoneId)
         notifyChanged()
     }
+
+    fun isTopicDone(topicId: String): Boolean = dbHelper.readableDatabase.rawQuery(
+        "SELECT done FROM topic WHERE id = ?",
+        arrayOf(topicId),
+    ).use { c -> c.moveToFirst() && c.getInt(0) != 0 }
 
     fun toggleTopicDone(topicId: String, done: Boolean) {
         val now = Instant.now().toString()
@@ -725,4 +787,15 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
             }
         }
     }
+}
+
+fun normalizeSafeHttpUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.trim().orEmpty()
+    if (host.isEmpty()) return null
+    return trimmed
 }

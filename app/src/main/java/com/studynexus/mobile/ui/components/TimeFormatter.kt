@@ -115,4 +115,29 @@ object TimeFormatter {
         }
         return false
     }
+
+    /**
+     * Formats seconds as `MM:SS` under 1 hour and `HH:MM:SS` once `>= 3600` seconds.
+     */
+    fun formatClock(totalSecs: Int): String {
+        val safe = totalSecs.coerceAtLeast(0)
+        val hours = safe / 3600
+        val mins = (safe % 3600) / 60
+        val secs = safe % 60
+        return if (hours > 0) {
+            "%02d:%02d:%02d".format(hours, mins, secs)
+        } else {
+            "%02d:%02d".format(mins, secs)
+        }
+    }
+
+    /**
+     * Returns true when `endHhMm` (formatted `HH:mm`) is strictly in the past for today in `timezone`.
+     */
+    fun isEndTimePast(endHhMm: String, timezone: String): Boolean {
+        val end = runCatching { LocalTime.parse(endHhMm.trim(), fmt24) }.getOrNull() ?: return false
+        val zone = runCatching { java.time.ZoneId.of(timezone) }.getOrDefault(java.time.ZoneId.systemDefault())
+        val now = LocalTime.now(zone)
+        return now.isAfter(end)
+    }
 }

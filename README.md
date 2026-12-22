@@ -6,11 +6,11 @@ An offline-first, local-first Android companion for **[StudyNexus](https://www.s
 
 ## Key Features
 
-- **Today & Focus Timer:** Focus, Pomodoro, and Continuous stopwatch modes with a foreground service notification (`Chronometer`), phase-end chimes & vibration, **Fullscreen Sanctuary** (landscape desk-clock mode), **Deep Focus** (Do Not Disturb + Usage Access / Overlay app-blocker), crash-recovery checkpoints, RTL/BiDi-safe daily quotes, and `TODAY'S PLAN` (merged `.ics` classes + smart-formatted one-off tasks + `GOALS`).
-- **Roadmaps & Study Sheet:** Milestone and topic tracking, **Pin to Top**, Markdown table import with a copyable AI prompt template, per-topic notes & resource links, and `.md` Study Sheet / Table exports.
-- **Timetable & `.ics` Sync:** Weekly `5d`/`7d` schedule view, repeating routines and `Single Date` one-off items, smart time auto-formatting (`12h`/`24h`), bulk selection delete, and local/remote `.ics` feed subscriptions (`RRULE` recurrence expansion).
-- **Analytics & Logs:** Focus rhythm heatmaps (`1M`/`3M`/`6M`/`1Y`), 24h Peak Hours and Mon–Sun Weekday patterns, roadmap progress, inline session editing, CSV/Markdown export, and 5-second **Undo** on deletes.
-- **Themes & Sync:** Built-in **Warm Carbon** & **Warm Alabaster** themes with separate Dark/Light active slots, custom `.sntheme` import/export, local folder backups, and **Google Drive (`drive.appdata`)** snapshot sync (`sn-backup-YYYYMMDD-HHmmss-android.json.gz`) with Snapshot History, pre-restore diff preview, and local safety rollback.
+- **Today & Focus Timer:** Focus, Pomodoro, and Continuous stopwatch modes (`HH:MM:SS` at `1h+`) with a foreground service notification (`Chronometer`), phase-end chimes & vibration, **Fullscreen Sanctuary** (landscape desk-clock mode), **Deep Focus** (Do Not Disturb + Usage Access / Overlay app-blocker), inline clock/break editing, `Discard` vs. `Stop & Log` reset safeguard, crash-recovery checkpoints, `Xm left for streak` / `Streak safe` progress, RTL/BiDi-safe daily quotes, and `TODAY'S PLAN` (merged `.ics` classes with past-item strikethrough + `Past` badges + smart-formatted one-off tasks + `GOALS` with `0m` quick-log).
+- **Roadmaps & Study Sheet:** Milestone (`MILESTONE N`) and topic tracking, **Pin to Top**, Markdown table import (`Start Day` + auto-calculated `Target Days`) with a copyable AI prompt template, per-topic notes & resource links with syntax-highlighted code blocks and offline **KaTeX math** (`$inline$` / `$$block$$`), and `.md` Study Sheet / Table exports.
+- **Timetable & `.ics` Sync:** Weekly `5d`/`7d` schedule view, repeating routines and `Single Date` one-off items, smart time auto-formatting (`12h`/`24h`), Class/`.ics` pre-reminders & timed task notifications, bulk selection delete with 5-second **Undo**, and local/remote `.ics` feed subscriptions (`RRULE` recurrence expansion + 60-minute background auto-refresh).
+- **Analytics & Logs:** Focus rhythm heatmaps (`1M`/`3M`/`6M`/`1Y`), 24h Peak Hours and Mon–Sun Weekday patterns, roadmap progress, quick date-range presets (`Today`/`7d`/`30d`/`All`) + `DatePickerDialog`, inline session editing, bulk delete, CSV/Markdown export, and 5-second delayed-delete **Undo**.
+- **Themes & Sync:** Built-in **Warm Carbon** & **Warm Alabaster** themes with separate Dark/Light active slots, custom `.sntheme` import/starter-template export, local folder backups, and **Google Drive (`drive.appdata`)** snapshot sync (`sn-backup-YYYYMMDD-HHmmss-android.json.gz`, `7 + 7` per-platform rotation, `WorkManager` + `ON_STOP` background auto-upload) with Snapshot History, pre-restore diff preview, and local safety rollback.
 
 See **[docs/SYNC_AND_PRIVACY.md](docs/SYNC_AND_PRIVACY.md)** for details on cross-device sync and safeguards.
 
@@ -58,7 +58,7 @@ If unset, the app runs normally with Local Folder Backup and JSON Export/Import 
 
 ## GitHub Actions `.apk` Releases & Signing
 
-Pushing a version tag matching `v*` (e.g., `v0.1.0-beta.1`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
+Pushing a version tag matching `v*` (e.g., `v0.1.0-beta.2`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
 
 Optional repository secrets in GitHub **Settings → Secrets and variables → Actions**:
 - `ANDROID_KEYSTORE_BASE64`: Base64-encoded `.jks` / `.keystore` file.

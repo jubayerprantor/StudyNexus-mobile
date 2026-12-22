@@ -152,7 +152,7 @@ class TodayRepository(private val dbHelper: StudyNexusDatabase) {
                 put("date", tomorrow)
                 put("updated_at", now)
             },
-            "date = ? AND completed_at IS NULL",
+            "date <= ? AND completed_at IS NULL",
             arrayOf(today.toString()),
         )
         notifyChanged()

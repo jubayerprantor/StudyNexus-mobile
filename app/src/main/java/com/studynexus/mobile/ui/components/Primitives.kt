@@ -22,7 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -229,6 +235,7 @@ fun CompactLedgerRow(
     title: String,
     subtitle: String? = null,
     trailingMetric: String? = null,
+    isCompletedOrPast: Boolean = false,
     onClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
@@ -238,6 +245,7 @@ fun CompactLedgerRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (isCompletedOrPast) Modifier.alpha(0.65f) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Row(
@@ -255,7 +263,8 @@ fun CompactLedgerRow(
                     text = title,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = tokens.textPrimary,
+                    color = if (isCompletedOrPast) tokens.textMuted else tokens.textPrimary,
+                    textDecoration = if (isCompletedOrPast) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
@@ -452,5 +461,39 @@ fun <T> StudyNexusSubtabBar(
                 )
             }
         }
+    }
+}
+
+class DelayedDeleteController<T>(
+    private val idOf: (T) -> String,
+    private val onCommitDelete: (T) -> Unit,
+) {
+    var pending: T? by androidx.compose.runtime.mutableStateOf(null)
+        private set
+
+    fun queueDelete(item: T) {
+        val current = pending
+        if (current != null && idOf(current) != idOf(item)) {
+            onCommitDelete(current)
+        }
+        pending = item
+    }
+
+    fun undo(): T? {
+        val current = pending
+        pending = null
+        return current
+    }
+
+    fun flush() {
+        val current = pending ?: return
+        pending = null
+        onCommitDelete(current)
+    }
+
+    fun visibleItems(items: List<T>): List<T> {
+        val current = pending ?: return items
+        val hiddenId = idOf(current)
+        return items.filter { idOf(it) != hiddenId }
     }
 }

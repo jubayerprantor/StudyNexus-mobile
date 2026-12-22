@@ -39,3 +39,6 @@ captures/
 .DS_Store
 Thumbs.db
 *.log
+*.tmp
+*.hprof
+app/release.keystore

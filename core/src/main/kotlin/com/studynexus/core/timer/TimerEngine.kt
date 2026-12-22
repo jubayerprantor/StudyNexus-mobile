@@ -80,11 +80,12 @@ object TimerEngine {
     fun pause(state: TimerState, nowMs: Long): TimerAdvanceResult {
         if (!state.isRunning) return TimerAdvanceResult(state)
         val advanced = advance(state, nowMs)
+        val countInterruption = advanced.state.isRunning && advanced.state.phase == TimerPhase.FOCUS
         return advanced.copy(
             state = advanced.state.copy(
                 isRunning = false,
                 lastStartedAtMs = null,
-                interruptions = advanced.state.interruptions + 1,
+                interruptions = if (countInterruption) advanced.state.interruptions + 1 else advanced.state.interruptions,
             ),
         )
     }
@@ -202,7 +203,7 @@ object TimerEngine {
     fun addMinutes(state: TimerState, minutes: Int): TimerState {
         if (state.config.mode == TimerMode.CONTINUOUS) return state
         return state.copy(
-            phaseTargetSecs = max(60, state.phaseTargetSecs + minutes * 60),
+            phaseTargetSecs = (state.phaseTargetSecs + minutes * 60).coerceIn(60, 28_800),
         )
     }
 

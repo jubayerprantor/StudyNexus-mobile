@@ -11,7 +11,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalView
@@ -140,10 +147,12 @@ class MainActivity : ComponentActivity() {
             val settings by settingsRepo.settingsFlow.collectAsState()
             val sessionVersion by sessionRepo.sessionVersion.collectAsState()
             LaunchedEffect(sessionVersion) {
-                com.studynexus.mobile.sync.AutoBackupManager.runIfDue(
-                    applicationContext,
-                    isAfterSession = sessionVersion > 0L,
-                )
+                if (sessionVersion > 0L) {
+                    com.studynexus.mobile.sync.AutoBackupManager.scheduleUpload(
+                        applicationContext,
+                        isAfterSession = true,
+                    )
+                }
             }
             val todayVersion by todayRepo.todayVersion.collectAsState()
             val roadmapVersion by roadmapRepo.roadmapVersion.collectAsState()
@@ -430,6 +439,74 @@ private fun StudyNexusShell(
                 }
             }
         }
+
+        val pendingTopicCompletion by timerController.pendingTopicCompletion.collectAsState()
+        var activeTopicPrompt by remember { mutableStateOf<com.studynexus.mobile.timer.TimerController.PendingTopicCompletion?>(null) }
+        val promptScope = rememberCoroutineScope()
+        LaunchedEffect(pendingTopicCompletion) {
+            val pending = pendingTopicCompletion
+            if (pending == null) {
+                activeTopicPrompt = null
+            } else {
+                val alreadyDone = withContext(Dispatchers.IO) { roadmapRepo.isTopicDone(pending.topicId) }
+                if (alreadyDone) {
+                    timerController.dismissPendingTopicCompletion()
+                    activeTopicPrompt = null
+                } else {
+                    activeTopicPrompt = pending
+                }
+            }
+        }
+        activeTopicPrompt?.let { prompt ->
+            Surface(
+                color = tokens.surface,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, tokens.borderStrong),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 72.dp)
+                    .fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Logged ${prompt.loggedMinutes}m on \"${prompt.topicTitle}\". Mark topic completed?",
+                        color = tokens.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { timerController.dismissPendingTopicCompletion() }) {
+                            Text("Keep Active", color = tokens.textMuted)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val topicId = prompt.topicId
+                                timerController.dismissPendingTopicCompletion()
+                                promptScope.launch {
+                                    roadmapRepo.io { toggleTopicDone(topicId, true) }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.accent,
+                                contentColor = tokens.accentInk,
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Mark Done")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -502,7 +579,7 @@ private fun PhoneConcaveTopBar(
                             .background(tokens.accent, RoundedCornerShape(50)),
                     )
                     Text(
-                        text = "%02d:%02d".format(remainingSecs / 60, remainingSecs % 60),
+                        text = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs),
                         style = MaterialTheme.typography.titleSmall.tabularNums(),
                         fontWeight = FontWeight.SemiBold,
                         color = topbarInk,
@@ -763,7 +840,7 @@ private fun PhoneLandscapeRail(
             }
             if (showLiveTimer) {
                 Text(
-                    text = "%02d:%02d".format(remainingSecs / 60, remainingSecs % 60),
+                    text = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = tokens.accent,

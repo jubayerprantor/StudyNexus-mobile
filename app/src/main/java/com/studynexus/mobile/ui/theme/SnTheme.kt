@@ -180,13 +180,21 @@ class ThemePackRepository(context: Context) {
                 ?.lowercase()
                 ?.replace(Regex("[^a-z0-9]+"), "-")
                 ?.trim('-')
+            val nextList = byId.values.toList()
             val nextActive = when {
                 normalizedActive == "dark" || normalizedActive == "light" -> normalizedActive
                 normalizedActive != null && byId.containsKey(normalizedActive) -> normalizedActive
                 !activeTheme.isNullOrBlank() && byId.containsKey(activeTheme) -> activeTheme
                 else -> s.activeThemeId
             }
-            s.copy(installedThemes = byId.values.toList(), activeThemeId = nextActive)
+            val appliedFromBackup = !activeTheme.isNullOrBlank() && nextActive != s.activeThemeId
+            val nextIsLight = isLightId(nextActive, nextList)
+            s.copy(
+                installedThemes = nextList,
+                activeThemeId = nextActive,
+                activeDarkThemeId = if (appliedFromBackup && !nextIsLight) nextActive else s.activeDarkThemeId,
+                activeLightThemeId = if (appliedFromBackup && nextIsLight) nextActive else s.activeLightThemeId,
+            )
         }
     }
 

@@ -9,6 +9,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 data class IcsEvent(
     val uid: String,
@@ -35,6 +36,7 @@ data class IcsOccurrence(
 )
 
 object IcsEngine {
+    private const val MAX_RRULE_ITERATIONS = 20_000
     private val basicDate = DateTimeFormatter.BASIC_ISO_DATE
     private val basicDateTime = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
     private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -158,17 +160,18 @@ object IcsEngine {
     }
 
     private fun parseStartZoned(raw: String, tzid: String?, targetZone: ZoneId): ZonedDateTime? {
-        if (raw.length == 8 && raw.all { it.isDigit() }) {
-            val d = LocalDate.parse(raw, basicDate)
-            return d.atStartOfDay(targetZone)
-        }
-        return if (raw.endsWith("Z")) {
-            val ldt = LocalDateTime.parse(raw.removeSuffix("Z"), basicDateTime)
-            ldt.atZone(ZoneOffset.UTC).withZoneSameInstant(targetZone)
-        } else {
-            val zone = tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: targetZone
-            LocalDateTime.parse(raw, basicDateTime).atZone(zone).withZoneSameInstant(targetZone)
-        }
+        return runCatching {
+            if (raw.length == 8 && raw.all { it.isDigit() }) {
+                val d = LocalDate.parse(raw, basicDate)
+                d.atStartOfDay(targetZone)
+            } else if (raw.endsWith("Z")) {
+                val ldt = LocalDateTime.parse(raw.removeSuffix("Z"), basicDateTime)
+                ldt.atZone(ZoneOffset.UTC).withZoneSameInstant(targetZone)
+            } else {
+                val zone = tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: targetZone
+                LocalDateTime.parse(raw, basicDateTime).atZone(zone).withZoneSameInstant(targetZone)
+            }
+        }.getOrNull()
     }
 
     fun expandForRange(
@@ -200,33 +203,53 @@ object IcsEngine {
             }.toMap()
 
             val freq = ruleMap["FREQ"] ?: continue
-            val interval = ruleMap["INTERVAL"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-            val countLimit = ruleMap["COUNT"]?.toIntOrNull()
+            val interval = ruleMap["INTERVAL"]?.toLongOrNull()?.coerceIn(1L, 1000L) ?: 1L
+            val countLimit = ruleMap["COUNT"]?.toIntOrNull()?.takeIf { it > 0 }
             val untilDate = ruleMap["UNTIL"]?.let { parseDatePart(it) }
             val byDays = ruleMap["BYDAY"]?.split(',')?.mapNotNull { parseByDay(it) }?.toSet()
 
             var emitted = 0
-            var step = 0
+            var step = 0L
             val startDate = startZdt.toLocalDate()
             val localTime = startZdt.toLocalTime()
 
-            loop@ while (step < 1000) {
-                val candidateDates: List<LocalDate> = when (freq) {
-                    "DAILY" -> listOf(startDate.plusDays((step * interval).toLong()))
-                    "WEEKLY" -> {
-                        val weekStart = startDate.plusWeeks((step * interval).toLong())
-                        if (byDays.isNullOrEmpty()) {
-                            listOf(weekStart)
-                        } else {
-                            val sunday = weekStart.minusDays((weekStart.dayOfWeek.value % 7).toLong())
-                            (0L..6L).map { sunday.plusDays(it) }
-                                .filter { it.dayOfWeek in byDays && !it.isBefore(startDate) }
-                        }
+            // Safely fast-forward multi-decade rules when COUNT is not set so ancient events still reach rangeStart.
+            if (countLimit == null && startDate.isBefore(rangeStart)) {
+                when (freq) {
+                    "DAILY" -> {
+                        val daysBetween = ChronoUnit.DAYS.between(startDate, rangeStart)
+                        step = (daysBetween / interval).coerceAtLeast(0L)
                     }
-                    "MONTHLY" -> listOf(startDate.plusMonths((step * interval).toLong()))
-                    "YEARLY" -> listOf(startDate.plusYears((step * interval).toLong()))
-                    else -> break@loop
+                    "WEEKLY" -> {
+                        val weeksBetween = ChronoUnit.WEEKS.between(startDate, rangeStart)
+                        step = (weeksBetween / interval).coerceAtLeast(0L)
+                    }
                 }
+            }
+
+            var iterations = 0
+            loop@ while (iterations < MAX_RRULE_ITERATIONS && out.size < MAX_RRULE_ITERATIONS) {
+                iterations++
+                val offset = runCatching { Math.multiplyExact(step, interval) }.getOrNull() ?: break@loop
+                val candidateDates: List<LocalDate> = runCatching {
+                    when (freq) {
+                        "DAILY" -> listOf(startDate.plusDays(offset))
+                        "WEEKLY" -> {
+                            val weekStart = startDate.plusWeeks(offset)
+                            if (byDays.isNullOrEmpty()) {
+                                listOf(weekStart)
+                            } else {
+                                val sunday = weekStart.minusDays((weekStart.dayOfWeek.value % 7).toLong())
+                                (0L..6L).map { sunday.plusDays(it) }
+                                    .filter { it.dayOfWeek in byDays && !it.isBefore(startDate) }
+                            }
+                        }
+                        "MONTHLY" -> listOf(startDate.plusMonths(offset))
+                        "YEARLY" -> listOf(startDate.plusYears(offset))
+                        else -> emptyList()
+                    }
+                }.getOrDefault(emptyList())
+                if (candidateDates.isEmpty() && freq !in setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")) break@loop
 
                 for (d in candidateDates) {
                     if (untilDate != null && d.isAfter(untilDate)) break@loop
@@ -238,7 +261,7 @@ object IcsEngine {
                         out.add(toOccurrence(event, occZdt, duration))
                     }
                 }
-                step += 1
+                step += 1L
             }
         }
 

@@ -20,7 +20,7 @@ android {
             ?.trim()
             ?.removePrefix("v")
             ?.takeIf { it.isNotBlank() }
-            ?: "0.1.0-beta.1"
+            ?: "0.1.0-beta.2"
         versionCode = appVersionCode
         versionName = appVersionName
 
@@ -85,6 +85,8 @@ dependencies {
     implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)

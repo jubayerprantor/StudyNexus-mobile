@@ -149,4 +149,33 @@ class TimerEngineTest {
             assertMatches(case.name, case.expected, finalState, finalSummary ?: midSummary)
         }
     }
+
+    @Test
+    fun `pausing during break does not increment interruptions`() {
+        val cfg = TimerConfig(
+            mode = TimerMode.POMODORO,
+            focusDurationSecs = 60,
+            breakDurationSecs = 300,
+            autoStartNextPomodoro = true,
+        )
+        var state = TimerEngine.start(TimerEngine.reset(cfg), 0L)
+        state = TimerEngine.advance(state, 60_000L).state
+        assertEquals(TimerPhase.BREAK, state.phase)
+        assertEquals(0, state.interruptions)
+
+        val paused = TimerEngine.pause(state, 70_000L).state
+        assertEquals(false, paused.isRunning)
+        assertEquals(TimerPhase.BREAK, paused.phase)
+        assertEquals(0, paused.interruptions)
+    }
+
+    @Test
+    fun `addMinutes caps phase target at 480 minutes`() {
+        val cfg = TimerConfig(mode = TimerMode.FOCUS, focusDurationSecs = 1500)
+        var state = TimerEngine.reset(cfg)
+        state = TimerEngine.addMinutes(state, 600)
+        assertEquals(28_800, state.phaseTargetSecs)
+        state = TimerEngine.addMinutes(state, -1000)
+        assertEquals(60, state.phaseTargetSecs)
+    }
 }

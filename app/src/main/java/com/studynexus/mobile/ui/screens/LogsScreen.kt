@@ -1,6 +1,7 @@
 package com.studynexus.mobile.ui.screens
 
 import android.content.Intent
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,10 @@ import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -75,8 +80,17 @@ private enum class LogsFilterTab(val label: String) {
     ROADMAPS("Roadmaps"),
 }
 
-private fun csvEscape(v: String): String = "\"${v.replace("\"", "\"\"")}\""
+internal fun csvEscape(v: String): String {
+    val first = v.firstOrNull()
+    val neutralized = if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+        "'$v"
+    } else {
+        v
+    }
+    return "\"${neutralized.replace("\"", "\"\"")}\""
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogsScreen(
     settings: AppSettings,
@@ -99,7 +113,23 @@ fun LogsScreen(
     var showLogModal by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var editingSession by remember { mutableStateOf<SessionRow?>(null) }
-    var deletedSessionUndo by remember { mutableStateOf<SessionRow?>(null) }
+    val sessionDeleteCtrl = remember {
+        com.studynexus.mobile.ui.components.DelayedDeleteController<SessionRow>(
+            idOf = { it.id },
+            onCommitDelete = { row -> scope.launch(Dispatchers.IO) { sessionRepo.deleteSession(row.id) } },
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { sessionDeleteCtrl.flush() }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) sessionDeleteCtrl.flush()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -120,8 +150,8 @@ fun LogsScreen(
 
     val roadmapById = remember(roadmaps) { roadmaps.associateBy { it.id } }
 
-    val filtered = remember(sessions, filterTab, search) {
-        sessions.filter { row ->
+    val filtered = remember(sessions, filterTab, search, sessionDeleteCtrl.pending) {
+        sessionDeleteCtrl.visibleItems(sessions).filter { row ->
             val tabMatch = when (filterTab) {
                 LogsFilterTab.ALL -> true
                 LogsFilterTab.PERSONAL -> row.roadmapId == null
@@ -278,9 +308,116 @@ fun LogsScreen(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StudyNexusInput(value = startDateFilter, onValueChange = { startDateFilter = it }, placeholder = "From YYYY-MM-DD", modifier = Modifier.weight(1f))
-            StudyNexusInput(value = endDateFilter, onValueChange = { endDateFilter = it }, placeholder = "To YYYY-MM-DD", modifier = Modifier.weight(1f))
+        var showFromPicker by remember { mutableStateOf(false) }
+        var showToPicker by remember { mutableStateOf(false) }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            val todayStr = today.toString()
+            val d7Str = today.minusDays(6).toString()
+            val d30Str = today.minusDays(29).toString()
+            listOf(
+                Triple("Today", todayStr, todayStr),
+                Triple("7d", d7Str, todayStr),
+                Triple("30d", d30Str, todayStr),
+                Triple("All", "", ""),
+            ).forEach { (label, sDate, eDate) ->
+                val isSelected = startDateFilter == sDate && endDateFilter == eDate
+                StudyNexusOptionChip(
+                    label = label,
+                    selected = isSelected,
+                    onClick = {
+                        startDateFilter = sDate
+                        endDateFilter = eDate
+                    },
+                    fontSize = 11.sp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 5.dp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { showFromPicker = true },
+                border = BorderStroke(HairlineBorder, if (startDateFilter.isNotEmpty()) tokens.accent else tokens.borderStrong),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f).height(40.dp),
+            ) {
+                Text(
+                    text = if (startDateFilter.isNotEmpty()) "From: $startDateFilter" else "From: Any",
+                    color = if (startDateFilter.isNotEmpty()) tokens.accent else tokens.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+            OutlinedButton(
+                onClick = { showToPicker = true },
+                border = BorderStroke(HairlineBorder, if (endDateFilter.isNotEmpty()) tokens.accent else tokens.borderStrong),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f).height(40.dp),
+            ) {
+                Text(
+                    text = if (endDateFilter.isNotEmpty()) "To: $endDateFilter" else "To: Any",
+                    color = if (endDateFilter.isNotEmpty()) tokens.accent else tokens.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (showFromPicker) {
+            val initMs = runCatching { LocalDate.parse(startDateFilter) }.getOrDefault(today)
+                .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initMs)
+            DatePickerDialog(
+                onDismissRequest = { showFromPicker = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pickerState.selectedDateMillis?.let { ms ->
+                            startDateFilter = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString()
+                        }
+                        showFromPicker = false
+                    }) { Text("Set", color = tokens.accent) }
+                },
+                dismissButton = {
+                    Row {
+                        if (startDateFilter.isNotEmpty()) {
+                            TextButton(onClick = { startDateFilter = ""; showFromPicker = false }) {
+                                Text("Clear", color = tokens.danger)
+                            }
+                        }
+                        TextButton(onClick = { showFromPicker = false }) { Text("Cancel", color = tokens.textMuted) }
+                    }
+                },
+            ) { DatePicker(state = pickerState) }
+        }
+
+        if (showToPicker) {
+            val initMs = runCatching { LocalDate.parse(endDateFilter) }.getOrDefault(today)
+                .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initMs)
+            DatePickerDialog(
+                onDismissRequest = { showToPicker = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pickerState.selectedDateMillis?.let { ms ->
+                            endDateFilter = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneOffset.UTC).toLocalDate().toString()
+                        }
+                        showToPicker = false
+                    }) { Text("Set", color = tokens.accent) }
+                },
+                dismissButton = {
+                    Row {
+                        if (endDateFilter.isNotEmpty()) {
+                            TextButton(onClick = { endDateFilter = ""; showToPicker = false }) {
+                                Text("Clear", color = tokens.danger)
+                            }
+                        }
+                        TextButton(onClick = { showToPicker = false }) { Text("Cancel", color = tokens.textMuted) }
+                    }
+                },
+            ) { DatePicker(state = pickerState) }
         }
 
         if (roadmaps.isNotEmpty()) {
@@ -321,15 +458,12 @@ fun LogsScreen(
             }
         }
 
-        deletedSessionUndo?.let { deleted ->
+        sessionDeleteCtrl.pending?.let { deleted ->
             UndoBanner(
                 message = "Deleted '${deleted.title}'",
                 undoKey = deleted.id,
-                onUndo = {
-                    scope.launch(Dispatchers.IO) { sessionRepo.restoreSession(deleted) }
-                    deletedSessionUndo = null
-                },
-                onExpire = { deletedSessionUndo = null },
+                onUndo = { sessionDeleteCtrl.undo() },
+                onExpire = { sessionDeleteCtrl.flush() },
             )
         }
 
@@ -582,9 +716,8 @@ fun LogsScreen(
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        deletedSessionUndo = s
+                        sessionDeleteCtrl.queueDelete(s)
                         editingSession = null
-                        scope.launch(Dispatchers.IO) { sessionRepo.deleteSession(s.id) }
                     }) { Text("Delete", color = tokens.danger) }
                     TextButton(onClick = { editingSession = null }) { Text("Cancel", color = tokens.textMuted) }
                 }

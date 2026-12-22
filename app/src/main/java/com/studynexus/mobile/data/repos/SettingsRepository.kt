@@ -94,33 +94,59 @@ class SettingsRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     /**
-     * Forward-only streak policy update: tightening applies today; loosening applies tomorrow.
+     * Forward-only streak policy update: tightening applies today (and clears any pending
+     * future-dated loosened row); loosening applies tomorrow.
      */
     fun updateStreakPolicy(mode: StreakPolicyMode, minDailyMinutes: Int, restWeekdaysJson: String = "[]") {
         val current = _settingsFlow.value
         val clampedMins = minDailyMinutes.coerceAtLeast(10)
-        val tightening = mode.ordinal > current.streakMode.ordinal || clampedMins > current.minDailyMinutes
+        val jsonRest = "[${restWeekdaysJson.trim().removePrefix("[").removeSuffix("]")}]"
+        val parsedRest = jsonRest.removePrefix("[").removeSuffix("]")
+            .split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+
+        fun strictnessRank(m: StreakPolicyMode): Int = when (m) {
+            StreakPolicyMode.FLEXIBLE -> 0
+            StreakPolicyMode.STANDARD -> 1
+            StreakPolicyMode.STRICT -> 2
+        }
+
+        val addedRestDay = (parsedRest - current.restWeekdays).isNotEmpty()
+        val removedRestDay = (current.restWeekdays - parsedRest).isNotEmpty()
+        val loosening = strictnessRank(mode) < strictnessRank(current.streakMode) ||
+            clampedMins < current.minDailyMinutes ||
+            addedRestDay
+        val tightening = !loosening && (
+            strictnessRank(mode) > strictnessRank(current.streakMode) ||
+                clampedMins > current.minDailyMinutes ||
+                removedRestDay
+            )
         val zone = runCatching { ZoneId.of(current.timezone) }.getOrDefault(ZoneId.of("UTC"))
         val today = LocalDate.now(zone)
-        val effectiveFrom = if (tightening) today else today.plusDays(1)
+        val effectiveFrom = if (tightening || !loosening) today else today.plusDays(1)
         val modeStr = mode.name.lowercase()
         val now = Instant.now().toString()
 
         val db = dbHelper.writableDatabase
-        db.execSQL(
-            """
-            INSERT INTO streak_policy_history (id, effective_from, streak_mode, min_daily_minutes, rest_weekdays_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(effective_from) DO UPDATE SET
-                streak_mode = excluded.streak_mode,
-                min_daily_minutes = excluded.min_daily_minutes,
-                rest_weekdays_json = excluded.rest_weekdays_json
-            """.trimIndent(),
-            arrayOf(UUID.randomUUID().toString(), effectiveFrom.toString(), modeStr, clampedMins, restWeekdaysJson, now),
-        )
-        val jsonRest = "[${restWeekdaysJson.trim().removePrefix("[").removeSuffix("]")}]"
-        val parsedRest = jsonRest.removePrefix("[").removeSuffix("]")
-            .split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+        db.beginTransaction()
+        try {
+            if (!loosening) {
+                db.delete("streak_policy_history", "effective_from > ?", arrayOf(today.toString()))
+            }
+            db.execSQL(
+                """
+                INSERT INTO streak_policy_history (id, effective_from, streak_mode, min_daily_minutes, rest_weekdays_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(effective_from) DO UPDATE SET
+                    streak_mode = excluded.streak_mode,
+                    min_daily_minutes = excluded.min_daily_minutes,
+                    rest_weekdays_json = excluded.rest_weekdays_json
+                """.trimIndent(),
+                arrayOf(UUID.randomUUID().toString(), effectiveFrom.toString(), modeStr, clampedMins, restWeekdaysJson, now),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         _settingsFlow.value = current.copy(streakMode = mode, minDailyMinutes = clampedMins, restWeekdays = parsedRest)
     }
 

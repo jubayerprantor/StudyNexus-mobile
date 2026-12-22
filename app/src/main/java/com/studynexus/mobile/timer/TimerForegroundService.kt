@@ -66,6 +66,19 @@ class TimerController(
     private val _linkedLabel = MutableStateFlow<String?>(null)
     val linkedLabel: StateFlow<String?> = _linkedLabel.asStateFlow()
 
+    data class PendingTopicCompletion(
+        val topicId: String,
+        val topicTitle: String,
+        val loggedMinutes: Int,
+    )
+
+    private val _pendingTopicCompletion = MutableStateFlow<PendingTopicCompletion?>(null)
+    val pendingTopicCompletion: StateFlow<PendingTopicCompletion?> = _pendingTopicCompletion.asStateFlow()
+
+    fun dismissPendingTopicCompletion() {
+        _pendingTopicCompletion.value = null
+    }
+
     init {
         loadCheckpointIfAny()
         scope.launch {
@@ -189,9 +202,30 @@ class TimerController(
         }
     }
 
+    private fun logCompletedSession(summary: com.studynexus.core.timer.SessionSummary) {
+        sessionRepo.logSession(
+            title = _sessionTitle.value,
+            mode = summary.mode.name.lowercase(),
+            durationMinutes = summary.loggedMinutes,
+            interruptions = summary.interruptions,
+            timezone = settingsRepo.settingsFlow.value.timezone,
+            roadmapId = _linkedRoadmapId.value,
+            topicId = _linkedTopicId.value,
+        )
+        val topicId = _linkedTopicId.value
+        if (summary.loggedMinutes >= 5 && topicId != null) {
+            _pendingTopicCompletion.value = PendingTopicCompletion(
+                topicId = topicId,
+                topicTitle = _sessionTitle.value,
+                loggedMinutes = summary.loggedMinutes,
+            )
+        }
+    }
+
     fun stopAndLog() {
         _recoveredCrash.value = false
         val res = TimerEngine.stopAndLog(_timerState.value, System.currentTimeMillis())
+        res.completedSession?.let { logCompletedSession(it) }
         _timerState.value = res.state
         _linkedLabel.value = null
         clearCheckpoint()
@@ -200,22 +234,11 @@ class TimerController(
         StrictFocusBlocker.restoreDnd(context)
         StrictFocusBlocker.resetTracking()
         TimerForegroundService.stopService(context)
-        res.completedSession?.let { summary ->
-            sessionRepo.logSession(
-                title = _sessionTitle.value,
-                mode = summary.mode.name.lowercase(),
-                durationMinutes = summary.loggedMinutes,
-                interruptions = summary.interruptions,
-                timezone = settingsRepo.settingsFlow.value.timezone,
-                roadmapId = _linkedRoadmapId.value,
-                topicId = _linkedTopicId.value,
-            )
-        }
     }
 
-    fun discardAndReset() {
+    fun discardWithoutLogging() {
         _recoveredCrash.value = false
-        _timerState.value = TimerEngine.reset(_timerState.value.config)
+        _timerState.value = computeDiscardState(_timerState.value.config)
         _linkedLabel.value = null
         clearCheckpoint()
         cancelPhaseAlarm()
@@ -234,6 +257,7 @@ class TimerController(
 
         val res = TimerEngine.advance(current, System.currentTimeMillis())
         val phaseChanged = res.phaseChime != null
+        res.completedSession?.let { logCompletedSession(it) }
         _timerState.value = res.state
 
         if (phaseChanged) {
@@ -256,18 +280,6 @@ class TimerController(
             }
         }
 
-        res.completedSession?.let { summary ->
-            sessionRepo.logSession(
-                title = _sessionTitle.value,
-                mode = summary.mode.name.lowercase(),
-                durationMinutes = summary.loggedMinutes,
-                interruptions = summary.interruptions,
-                timezone = settingsRepo.settingsFlow.value.timezone,
-                roadmapId = _linkedRoadmapId.value,
-                topicId = _linkedTopicId.value,
-            )
-        }
-
         if (res.state.isRunning) {
             if (settingsRepo.settingsFlow.value.strictFocus) {
                 StrictFocusBlocker.checkAndEnforceForeground(
@@ -275,7 +287,7 @@ class TimerController(
                     sessionTitle = _sessionTitle.value,
                     remainingSecs = res.state.remainingSecs,
                     onForfeit = {
-                        if (elapsedFocusSeconds() >= 60L) stopAndLog() else discardAndReset()
+                        if (elapsedFocusSeconds() >= 60L) stopAndLog() else discardWithoutLogging()
                     },
                 )
             }
@@ -289,7 +301,8 @@ class TimerController(
         }
     }
 
-    fun elapsedFocusSeconds(): Long = _timerState.value.sessionFocusMs / 1000L
+    fun elapsedFocusSeconds(nowMs: Long = System.currentTimeMillis()): Long =
+        computeElapsedFocusSeconds(_timerState.value, nowMs)
 
     private fun schedulePhaseAlarm(state: TimerState) {
         if (!state.isRunning || state.config.mode == TimerMode.CONTINUOUS) {
@@ -422,6 +435,17 @@ class TimerController(
 
     companion object {
         private const val ALARM_REQ_CODE = 2001
+
+        internal fun computeElapsedFocusSeconds(state: TimerState, nowMs: Long): Long {
+            val effective = if (state.isRunning) {
+                TimerEngine.advance(state, nowMs).state
+            } else {
+                state
+            }
+            return effective.sessionFocusMs / 1000L
+        }
+
+        internal fun computeDiscardState(config: TimerConfig): TimerState = TimerEngine.reset(config)
     }
 }
 
@@ -551,7 +575,7 @@ class TimerForegroundService : Service() {
                     }
                 }
             }
-            AppLogger.info(context, "Timer", "Phase alert: $title - $body")
+            AppLogger.info(context, "Timer", "Phase alert fired")
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             val openIntent = PendingIntent.getActivity(
                 context,
@@ -639,8 +663,7 @@ class TimerForegroundService : Service() {
                     builder.setWhen(now + state.remainingSecs * 1000L)
                 }
             } else {
-                val secs = state.remainingSecs
-                val formatted = "%02d:%02d".format(secs / 60, secs % 60)
+                val formatted = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(state.remainingSecs)
                 builder.setUsesChronometer(false)
                 builder.setShowWhen(false)
                 builder.setContentText("$formatted paused")

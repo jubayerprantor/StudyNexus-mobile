@@ -40,8 +40,12 @@ data class BackupCounts(
     val sessions: Int = 0,
     val schedules: Int = 0,
     val oneOffTasks: Int = 0,
+    val customThemes: Int = 0,
 ) {
-    fun format(): String = "$roadmaps roadmaps · $topics topics · $sessions sessions · $schedules schedules · $oneOffTasks tasks"
+    fun format(): String {
+        val base = "$roadmaps roadmaps · $topics topics · $sessions sessions · $schedules schedules · $oneOffTasks tasks"
+        return if (customThemes > 0) "$base · $customThemes themes" else base
+    }
 }
 
 data class BackupImportSummary(
@@ -87,19 +91,29 @@ class BackupRepository(
 
     fun inspectBackupCounts(rawJson: String): BackupCounts {
         val backup = BackupValidator.parseAndValidate(rawJson)
-        val topicsCount = backup.roadmaps.sumOf { rmEl ->
-            val ms = rmEl.jsonObject["milestones"]?.takeIf { it is JsonArray }?.jsonArray ?: return@sumOf 0
-            ms.sumOf { msEl ->
-                msEl.jsonObject["topics"]?.takeIf { it is JsonArray }?.jsonArray?.size ?: 0
+        return countBackupEntities(backup)
+    }
+
+    companion object {
+        fun countBackupEntities(backup: DesktopBackup): BackupCounts {
+            val topicsCount = backup.roadmaps.sumOf { rmEl ->
+                val obj = rmEl.jsonObject
+                val ms = obj["milestones"]?.takeIf { it is JsonArray }?.jsonArray
+                    ?: obj["days"]?.takeIf { it is JsonArray }?.jsonArray
+                    ?: return@sumOf 0
+                ms.sumOf { msEl ->
+                    msEl.jsonObject["topics"]?.takeIf { it is JsonArray }?.jsonArray?.size ?: 0
+                }
             }
+            return BackupCounts(
+                roadmaps = backup.roadmaps.size,
+                topics = topicsCount,
+                sessions = backup.sessions.size,
+                schedules = backup.schedules.size,
+                oneOffTasks = backup.oneOffTasks.size,
+                customThemes = backup.customThemes?.size ?: 0,
+            )
         }
-        return BackupCounts(
-            roadmaps = backup.roadmaps.size,
-            topics = topicsCount,
-            sessions = backup.sessions.size,
-            schedules = backup.schedules.size,
-            oneOffTasks = backup.oneOffTasks.size,
-        )
     }
 
     /**

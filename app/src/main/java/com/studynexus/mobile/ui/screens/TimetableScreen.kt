@@ -3,6 +3,7 @@ package com.studynexus.mobile.ui.screens
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,6 +68,7 @@ import com.studynexus.mobile.data.repos.RoadmapSummaryRow
 import com.studynexus.mobile.data.repos.ScheduleItemRow
 import com.studynexus.mobile.data.repos.TimetableRepository
 import com.studynexus.mobile.data.repos.TodayRepository
+import com.studynexus.mobile.sync.SafeIcsFetcher
 import com.studynexus.mobile.ui.components.CompactLedgerRow
 import com.studynexus.mobile.ui.components.SmartTimeField
 import com.studynexus.mobile.ui.components.StudyNexusInput
@@ -80,7 +82,6 @@ import com.studynexus.mobile.ui.theme.tabularNums
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URL
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -116,6 +117,23 @@ fun TimetableScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ScheduleItemRow?>(null) }
+    val scheduleDeleteCtrl = remember {
+        com.studynexus.mobile.ui.components.DelayedDeleteController<ScheduleItemRow>(
+            idOf = { it.id },
+            onCommitDelete = { item -> scope.launch(Dispatchers.IO) { todayRepo.deleteScheduleItem(item.id) } },
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { scheduleDeleteCtrl.flush() }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) scheduleDeleteCtrl.flush()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val weekStart = today.plusWeeks(weekOffset.toLong())
     val selectedDate = weekStart.plusDays(selectedOffset.coerceIn(0, dayRange - 1).toLong())
@@ -130,8 +148,9 @@ fun TimetableScreen(
         scope.launch {
             runCatching {
                 val (raw, displayName) = withContext(Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-                        ?: error("Unable to read .ics file")
+                    val text = context.contentResolver.openInputStream(uri)?.use {
+                        SafeIcsFetcher.readInputStreamWithCap(it)
+                    } ?: error("Unable to read .ics file")
                     val queriedName = context.contentResolver.query(
                         uri,
                         arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -282,17 +301,30 @@ fun TimetableScreen(
                             selectMode = !selectMode
                             selectedIds = emptySet()
                         }) {
-                            Text(if (selectMode) "Cancel Select" else "Select", color = tokens.textSecondary)
+                            Text(if (selectMode) "Done" else "Select", color = tokens.textSecondary)
                         }
                         if (selectMode && selectedIds.isNotEmpty()) {
                             TextButton(onClick = { showBulkDeleteConfirm = true }) {
-                                Text("Delete (${selectedIds.size})", color = tokens.danger)
+                                Text("Delete selected (${selectedIds.size})", color = tokens.danger)
                             }
                         }
                     }
                 }
 
-                if (manualItems.isEmpty() && icsItems.isEmpty()) {
+                scheduleDeleteCtrl.pending?.let { deleted ->
+                    com.studynexus.mobile.ui.components.UndoBanner(
+                        message = "Deleted '${deleted.title}'",
+                        undoKey = deleted.id,
+                        onUndo = { scheduleDeleteCtrl.undo() },
+                        onExpire = { scheduleDeleteCtrl.flush() },
+                    )
+                }
+
+                val visibleManualItems = remember(manualItems, scheduleDeleteCtrl.pending) {
+                    scheduleDeleteCtrl.visibleItems(manualItems)
+                }
+
+                if (visibleManualItems.isEmpty() && icsItems.isEmpty()) {
                     Text("No events scheduled for $selectedDate.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
                 } else {
                     Surface(
@@ -302,7 +334,7 @@ fun TimetableScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            manualItems.forEach { item ->
+                            visibleManualItems.forEach { item ->
                                 val checked = item.id in selectedIds
                                 CompactLedgerRow(
                                     title = item.title,
@@ -663,8 +695,9 @@ fun TimetableScreen(
                                         val fUrl = feedUrl.trim()
                                         scope.launch {
                                             runCatching {
-                                                val raw = withContext(Dispatchers.IO) { URL(fUrl).readText() }
-                                                timetableRepo.io { addIcsSource(fName, raw, fUrl) }
+                                                val normalizedUrl = SafeIcsFetcher.normalizeAndValidateIcsUrl(fUrl).toString()
+                                                val raw = SafeIcsFetcher.fetch(normalizedUrl)
+                                                timetableRepo.io { addIcsSource(fName, raw, normalizedUrl) }
                                                 feedName = ""
                                                 feedUrl = ""
                                                 feedStatus = "Subscribed & cached .ics feed."
@@ -717,7 +750,7 @@ fun TimetableScreen(
                                     TextButton(onClick = {
                                         scope.launch {
                                             runCatching {
-                                                val raw = withContext(Dispatchers.IO) { URL(src.icalUrl).readText() }
+                                                val raw = SafeIcsFetcher.fetch(src.icalUrl)
                                                 timetableRepo.io { updateSourceIcs(src.id, raw) }
                                                 feedStatus = "Refreshed ${src.name}."
                                             }.onFailure { feedStatus = "Refresh failed: ${it.message}" }
@@ -864,7 +897,7 @@ fun TimetableScreen(
                 Row {
                     TextButton(onClick = {
                         editingItem = null
-                        scope.launch(Dispatchers.IO) { todayRepo.deleteScheduleItem(item.id) }
+                        scheduleDeleteCtrl.queueDelete(item)
                     }) { Text("Delete", color = tokens.danger) }
                     TextButton(onClick = { editingItem = null }) { Text("Cancel", color = tokens.textMuted) }
                 }

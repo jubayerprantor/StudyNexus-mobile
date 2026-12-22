@@ -19,11 +19,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -154,10 +158,11 @@ class GDriveSync(private val context: Context) {
         val nowIso = java.time.Instant.now().toString()
         prefs.edit().putString(KEY_LAST_SYNCED_AT, nowIso).apply()
         _lastSyncedAt.value = nowIso
+        runCatching { pruneOldAndroidSnapshots(token) }
         _lastSyncStatus.value = "Uploaded $filename (${gzBytes.size / 1024} KB) to Drive."
     }
 
-    suspend fun listSnapshots(limit: Int = 10): List<DriveSnapshotMeta> = withContext(Dispatchers.IO) {
+    suspend fun listSnapshots(limit: Int = 15): List<DriveSnapshotMeta> = withContext(Dispatchers.IO) {
         val token = getValidAccessToken()
         val orderBy = URLEncoder.encode("modifiedTime desc", "UTF-8")
         val fields = URLEncoder.encode("files(id,name,modifiedTime,size)", "UTF-8")
@@ -187,9 +192,10 @@ class GDriveSync(private val context: Context) {
     }
 
     suspend fun downloadSnapshotById(fileId: String, fileName: String): String = withContext(Dispatchers.IO) {
+        val safeId = validateDriveFileId(fileId.trim())
         val token = getValidAccessToken()
         val conn = openHttp(
-            url = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media",
+            url = "https://www.googleapis.com/drive/v3/files/$safeId?alt=media",
             method = "GET",
             token = token,
         )
@@ -201,9 +207,14 @@ class GDriveSync(private val context: Context) {
         if (code !in 200..299) {
             throw IllegalStateException("Drive download failed (HTTP $code)")
         }
-        val bytes = conn.inputStream.use { it.readBytes() }
-        val jsonText = gzipDecompress(bytes).toString(Charsets.UTF_8)
-        val nowIso = java.time.Instant.now().toString()
+        val contentLen = conn.contentLengthLong
+        if (contentLen > MAX_COMPRESSED_SNAPSHOT_BYTES) {
+            throw IllegalStateException("Drive snapshot exceeds 25 MB compressed limit.")
+        }
+        val jsonText = conn.inputStream.use { stream ->
+            safeGzipDecompress(stream).toString(Charsets.UTF_8)
+        }
+        val nowIso = Instant.now().toString()
         prefs.edit().putString(KEY_LAST_SYNCED_AT, nowIso).apply()
         _lastSyncedAt.value = nowIso
         _lastSyncStatus.value = "Downloaded $fileName from Drive."
@@ -218,22 +229,63 @@ class GDriveSync(private val context: Context) {
     }
 
     fun savePreRestoreSafetyBackup(rawJson: String) {
-        val file = File(context.filesDir, SAFETY_BACKUP_FILE)
+        val dir = File(context.filesDir, SAFETY_BACKUP_DIR).apply { mkdirs() }
+        val stamp = SAFETY_STAMP_FMT.format(Instant.now())
+        val filename = "$SAFETY_BACKUP_PREFIX$stamp$SNAPSHOT_EXT"
+        val target = File(dir, filename)
+        val tmp = File(dir, ".$filename.tmp")
         val gz = gzipCompress(rawJson.toByteArray(Charsets.UTF_8))
-        file.writeBytes(gz)
-        prefs.edit().putString(KEY_SAFETY_BACKUP_AT, java.time.Instant.now().toString()).apply()
+        tmp.writeBytes(gz)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(gz)
+            tmp.delete()
+        }
+        rotateSafetyBackupFiles(dir, SAFETY_ROTATION_KEEP)
+        prefs.edit().putString(KEY_SAFETY_BACKUP_AT, Instant.now().toString()).apply()
     }
 
-    fun hasPreRestoreSafetyBackup(): Boolean =
-        File(context.filesDir, SAFETY_BACKUP_FILE).exists()
+    private fun latestSafetyBackupFile(): File? {
+        val dir = File(context.filesDir, SAFETY_BACKUP_DIR)
+        val newestRotated = listSafetyBackupFiles(dir).firstOrNull()
+        if (newestRotated != null) return newestRotated
+        val legacy = File(context.filesDir, LEGACY_SAFETY_BACKUP_FILE)
+        return legacy.takeIf { it.exists() }
+    }
 
-    fun preRestoreSafetyTimestamp(): String? =
-        prefs.getString(KEY_SAFETY_BACKUP_AT, null)
+    fun hasPreRestoreSafetyBackup(): Boolean = latestSafetyBackupFile() != null
+
+    fun preRestoreSafetyTimestamp(): String? {
+        val newest = latestSafetyBackupFile()
+        if (newest != null && newest.name.startsWith(SAFETY_BACKUP_PREFIX)) {
+            val stamp = newest.name.removePrefix(SAFETY_BACKUP_PREFIX).removeSuffix(SNAPSHOT_EXT)
+            if (stamp.length == 15) {
+                return "${stamp.substring(0, 4)}-${stamp.substring(4, 6)}-${stamp.substring(6, 8)} ${stamp.substring(9, 11)}:${stamp.substring(11, 13)}:${stamp.substring(13, 15)} UTC"
+            }
+        }
+        return prefs.getString(KEY_SAFETY_BACKUP_AT, null)
+    }
 
     fun loadPreRestoreSafetyBackup(): String {
-        val file = File(context.filesDir, SAFETY_BACKUP_FILE)
-        require(file.exists()) { "No pre-restore safety backup found." }
-        return gzipDecompress(file.readBytes()).toString(Charsets.UTF_8)
+        val file = latestSafetyBackupFile() ?: error("No pre-restore safety backup found.")
+        return file.inputStream().use { safeGzipDecompress(it) }.toString(Charsets.UTF_8)
+    }
+
+    suspend fun revokeAndDisconnect() = withContext(Dispatchers.IO) {
+        val refresh = prefs.getString(KEY_REFRESH_TOKEN, null)
+        if (!refresh.isNullOrBlank()) {
+            runCatching {
+                val body = "token=${URLEncoder.encode(refresh, "UTF-8")}"
+                val conn = openHttp(url = "https://oauth2.googleapis.com/revoke", method = "POST").apply {
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            }
+        }
+        disconnect()
     }
 
     fun disconnect() {
@@ -241,6 +293,32 @@ class GDriveSync(private val context: Context) {
         _isConnected.value = false
         _lastSyncedAt.value = null
         _lastSyncStatus.value = "Disconnected Google Drive."
+    }
+
+    private fun pruneOldAndroidSnapshots(token: String) {
+        val orderBy = URLEncoder.encode("modifiedTime desc", "UTF-8")
+        val url = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime,size)&orderBy=$orderBy&pageSize=30"
+        val conn = openHttp(url = url, method = "GET", token = token)
+        if (conn.responseCode !in 200..299) return
+        val body = conn.inputStream.bufferedReader().readText()
+        val files = json.parseToJsonElement(body).jsonObject["files"]?.jsonArray ?: return
+        val parsed = files.mapNotNull { el ->
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            DriveSnapshotMeta(id, name, obj["modifiedTime"]?.jsonPrimitive?.content, obj["size"]?.jsonPrimitive?.content?.toLongOrNull())
+        }
+        selectAndroidSnapshotIdsToPrune(parsed, MAX_ANDROID_DRIVE_SNAPSHOTS).forEach { id ->
+            runCatching {
+                val safeId = validateDriveFileId(id)
+                val delConn = openHttp(
+                    url = "https://www.googleapis.com/drive/v3/files/$safeId",
+                    method = "DELETE",
+                    token = token,
+                )
+                delConn.responseCode
+            }
+        }
     }
 
     private fun findLatestSnapshotFile(token: String): Pair<String, String>? {
@@ -371,6 +449,76 @@ class GDriveSync(private val context: Context) {
                 name.endsWith(SNAPSHOT_EXT)
         }
 
+        internal const val MAX_COMPRESSED_SNAPSHOT_BYTES = 25 * 1024 * 1024
+        internal const val MAX_DECOMPRESSED_SNAPSHOT_BYTES = 50 * 1024 * 1024
+        internal const val MAX_ANDROID_DRIVE_SNAPSHOTS = 7
+        internal const val SAFETY_ROTATION_KEEP = 5
+        private const val SAFETY_BACKUP_DIR = "safety_backups"
+        private const val SAFETY_BACKUP_PREFIX = "pre-restore-safety-"
+        private const val LEGACY_SAFETY_BACKUP_FILE = "pre_restore_safety.json.gz"
+        private val SAFETY_STAMP_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
+        private val FILE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,256}$")
+
+        internal fun validateDriveFileId(fileId: String): String {
+            require(FILE_ID_REGEX.matches(fileId)) { "Invalid Google Drive file_id." }
+            return fileId
+        }
+
+        internal fun safeGzipDecompress(
+            input: InputStream,
+            maxCompressedBytes: Int = MAX_COMPRESSED_SNAPSHOT_BYTES,
+            maxDecompressedBytes: Int = MAX_DECOMPRESSED_SNAPSHOT_BYTES,
+        ): ByteArray {
+            val buf = ByteArray(8192)
+            val compressedOut = ByteArrayOutputStream()
+            var compressedTotal = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                compressedTotal += read
+                if (compressedTotal > maxCompressedBytes) {
+                    throw IllegalArgumentException("Snapshot exceeds ${maxCompressedBytes / (1024 * 1024)} MB compressed limit.")
+                }
+                compressedOut.write(buf, 0, read)
+            }
+            val decompressedOut = ByteArrayOutputStream()
+            var decompressedTotal = 0
+            GZIPInputStream(ByteArrayInputStream(compressedOut.toByteArray())).use { gz ->
+                while (true) {
+                    val read = gz.read(buf)
+                    if (read <= 0) break
+                    decompressedTotal += read
+                    if (decompressedTotal > maxDecompressedBytes) {
+                        throw IllegalArgumentException("Snapshot exceeds ${maxDecompressedBytes / (1024 * 1024)} MB decompressed limit.")
+                    }
+                    decompressedOut.write(buf, 0, read)
+                }
+            }
+            return decompressedOut.toByteArray()
+        }
+
+        internal fun listSafetyBackupFiles(dir: File): List<File> {
+            if (!dir.isDirectory) return emptyList()
+            return dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith(SAFETY_BACKUP_PREFIX) && it.name.endsWith(SNAPSHOT_EXT) }
+                ?.sortedByDescending { it.name }
+                ?: emptyList()
+        }
+
+        internal fun rotateSafetyBackupFiles(dir: File, keep: Int = SAFETY_ROTATION_KEEP) {
+            listSafetyBackupFiles(dir).drop(keep).forEach { it.delete() }
+        }
+
+        internal fun selectAndroidSnapshotIdsToPrune(
+            snapshots: List<DriveSnapshotMeta>,
+            keep: Int = MAX_ANDROID_DRIVE_SNAPSHOTS,
+        ): List<String> {
+            return snapshots
+                .filter { it.name.endsWith("-android$SNAPSHOT_EXT") }
+                .drop(keep)
+                .map { it.id }
+        }
+
         private const val REDIRECT_URI = "com.studynexus.mobile:/oauth2redirect"
         private const val SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
         private const val BACKUP_PREFIX = "sn-backup-"
@@ -382,7 +530,6 @@ class GDriveSync(private val context: Context) {
         private const val KEY_EXPIRES_AT = "expires_at"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"
         private const val KEY_SAFETY_BACKUP_AT = "safety_backup_at"
-        private const val SAFETY_BACKUP_FILE = "pre_restore_safety.json.gz"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
     }

@@ -66,4 +66,29 @@ class IcsEngineTest {
         assertEquals(true, occurrences.first().isAllDay)
         assertEquals(LocalDate.of(2026, 3, 10), occurrences.first().localDate)
     }
+
+    @Test
+    fun `bounds multi-decade RRULE without freezing or overflowing`() {
+        val ics = """
+            BEGIN:VCALENDAR
+            BEGIN:VEVENT
+            UID:long-running
+            SUMMARY:Daily Standup
+            DTSTART;TZID=UTC:19900101T090000
+            DTEND;TZID=UTC:19900101T091500
+            RRULE:FREQ=DAILY;INTERVAL=1
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent()
+
+        val occurrences = IcsEngine.expandForRange(
+            events = IcsEngine.parseIcs(ics),
+            rangeStart = LocalDate.of(2026, 1, 1),
+            rangeEnd = LocalDate.of(2026, 1, 7),
+            timezone = "UTC",
+        )
+        assertEquals(7, occurrences.size)
+        assertEquals(LocalDate.of(2026, 1, 1), occurrences.first().localDate)
+        assertEquals(LocalDate.of(2026, 1, 7), occurrences.last().localDate)
+    }
 }

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -174,6 +176,11 @@ fun TodayScreen(
         }
     }
     var showResetSafeguard by remember { mutableStateOf(false) }
+    var editingClock by remember { mutableStateOf(false) }
+    var clockDraft by remember { mutableStateOf("") }
+    var zeroMinGoalPrompt by remember { mutableStateOf<NextUpGoalRow?>(null) }
+    var showCustomZeroMinDialog by remember { mutableStateOf<NextUpGoalRow?>(null) }
+    var customZeroMinInput by remember { mutableStateOf("25") }
     var showCompletedTasks by rememberSaveable { mutableStateOf(false) }
     var actionTask by remember { mutableStateOf<OneOffTaskRow?>(null) }
     var editingTask by remember { mutableStateOf<OneOffTaskRow?>(null) }
@@ -319,14 +326,16 @@ fun TodayScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (localAppPrefs.showStreakAndFreezes) {
-                        val streakHint = if (streakDays == 0 && todayMins > 0 && settings.streakMode != com.studynexus.core.streak.StreakPolicyMode.STANDARD) {
-                            "0d (${todayMins}/${settings.minDailyMinutes}m)"
+                        val minDaily = settings.minDailyMinutes.coerceAtLeast(10)
+                        val remainingForStreak = (minDaily - todayMins).coerceAtLeast(0)
+                        val streakHint = if (remainingForStreak > 0) {
+                            "${streakDays}d · ${remainingForStreak}m left for streak"
                         } else {
-                            "${streakDays}d streak"
+                            "${streakDays}d · Streak safe"
                         }
                         Text(
                             text = "$streakHint · $bankedFreezes",
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             color = tokens.textSecondary,
                             style = MaterialTheme.typography.bodySmall.tabularNums(),
                         )
@@ -404,7 +413,7 @@ fun TodayScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { timerController.start() }) { Text("Resume", color = tokens.accent) }
                         TextButton(onClick = { timerController.stopAndLog() }) { Text("Stop & Log", color = tokens.textPrimary) }
-                        TextButton(onClick = { timerController.discardAndReset() }) { Text("Discard", color = tokens.danger) }
+                        TextButton(onClick = { timerController.discardWithoutLogging() }) { Text("Discard", color = tokens.danger) }
                     }
                 }
             }
@@ -505,15 +514,97 @@ fun TodayScreen(
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
-                val secs = timerState.remainingSecs
-                Text(
-                    text = "%02d:%02d".format(secs / 60, secs % 60),
-                    fontSize = 48.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary,
-                    style = MaterialTheme.typography.displayMedium.tabularNums(),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
+                val canInlineEditClock = timerState.phase == TimerPhase.IDLE && timerState.config.mode != TimerMode.CONTINUOUS
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val clockFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+                fun commitInlineClock() {
+                    val trimmed = clockDraft.trim()
+                    val parsedMins = if (':' in trimmed) {
+                        val parts = trimmed.split(':')
+                        val h = parts.getOrNull(0)?.toIntOrNull()
+                        val m = parts.getOrNull(1)?.toIntOrNull()
+                        if (h != null && m != null && m in 0..59) (h * 60 + m) else null
+                    } else {
+                        trimmed.toIntOrNull()
+                    }
+                    if (parsedMins != null) {
+                        val clamped = parsedMins.coerceIn(1, 240)
+                        scope.launch(Dispatchers.IO) {
+                            settingsRepo.updateSettings { it.copy(focusDurationMins = clamped) }
+                        }
+                    }
+                    editingClock = false
+                    focusManager.clearFocus()
+                }
+                androidx.activity.compose.BackHandler(enabled = editingClock) {
+                    commitInlineClock()
+                }
+                LaunchedEffect(editingClock) {
+                    if (editingClock) {
+                        runCatching { clockFocusRequester.requestFocus() }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (editingClock && canInlineEditClock) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = clockDraft,
+                                onValueChange = { next ->
+                                    if (next.length <= 5 && next.all { it.isDigit() || it == ':' }) {
+                                        clockDraft = next
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.displayMedium.tabularNums().copy(
+                                    fontSize = 40.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.textPrimary,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(tokens.accent),
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                                ),
+                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                                    onDone = { commitInlineClock() },
+                                ),
+                                modifier = Modifier
+                                    .width(150.dp)
+                                    .focusRequester(clockFocusRequester)
+                                    .background(tokens.canvasBg, RoundedCornerShape(8.dp))
+                                    .border(HairlineBorder, tokens.accent, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                            TextButton(onClick = { commitInlineClock() }) {
+                                Text("Done", color = tokens.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(timerState.remainingSecs),
+                            fontSize = 48.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary,
+                            style = MaterialTheme.typography.displayMedium.tabularNums(),
+                            modifier = if (canInlineEditClock) {
+                                Modifier.clickable {
+                                    clockDraft = settings.focusDurationMins.toString()
+                                    editingClock = true
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
+                }
                 Text(
                     text = "Today: ${todayMins}m / ${settings.dailyGoalMinutes}m goal",
                     fontSize = 12.sp,
@@ -534,7 +625,7 @@ fun TodayScreen(
                                 if (timerController.elapsedFocusSeconds() >= 60L) {
                                     timerController.stopAndLog()
                                 } else {
-                                    timerController.discardAndReset()
+                                    timerController.discardWithoutLogging()
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -583,18 +674,51 @@ fun TodayScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 val incMins = settings.timerIncrementMins.coerceAtLeast(1)
-                val modeCaption = when (timerState.config.mode) {
-                    TimerMode.POMODORO -> "${settings.focusDurationMins}m focus · ${settings.breakDurationMins}m break"
-                    TimerMode.CONTINUOUS -> "Count-up stopwatch · log when ready"
-                    TimerMode.FOCUS -> "${settings.focusDurationMins}m single focus block"
+                if (timerState.config.mode == TimerMode.POMODORO) {
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${settings.focusDurationMins}m focus · ",
+                            fontSize = 11.sp,
+                            color = tokens.textMuted,
+                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        )
+                        Text(
+                            text = "${settings.breakDurationMins}m break",
+                            fontSize = 11.sp,
+                            color = if (timerState.phase == TimerPhase.IDLE) tokens.accent else tokens.textMuted,
+                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                            modifier = if (timerState.phase == TimerPhase.IDLE) {
+                                Modifier.clickable {
+                                    val nextBreak = when (settings.breakDurationMins) {
+                                        5 -> 10
+                                        10 -> 15
+                                        else -> 5
+                                    }
+                                    scope.launch(Dispatchers.IO) {
+                                        settingsRepo.updateSettings { it.copy(breakDurationMins = nextBreak) }
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
+                } else {
+                    val modeCaption = when (timerState.config.mode) {
+                        TimerMode.CONTINUOUS -> "Count-up stopwatch · log when ready"
+                        else -> "${settings.focusDurationMins}m single focus block"
+                    }
+                    Text(
+                        text = modeCaption,
+                        fontSize = 11.sp,
+                        color = tokens.textMuted,
+                        style = MaterialTheme.typography.bodySmall.tabularNums(),
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
                 }
-                Text(
-                    text = modeCaption,
-                    fontSize = 11.sp,
-                    color = tokens.textMuted,
-                    style = MaterialTheme.typography.bodySmall.tabularNums(),
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -628,7 +752,7 @@ fun TodayScreen(
                             if (timerController.elapsedFocusSeconds() >= 60L) {
                                 showResetSafeguard = true
                             } else {
-                                timerController.discardAndReset()
+                                timerController.discardWithoutLogging()
                             }
                         },
                         modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -745,10 +869,14 @@ fun TodayScreen(
                     Text("No items for this filter today.", style = MaterialTheme.typography.bodySmall, color = tokens.textMuted)
                 } else {
                     visibleSchedules.forEach { item ->
+                        val isClassOrEvent = item.kind == "class" || item.kind == "event"
+                        val isEndPast = TimeFormatter.isEndTimePast(item.endTime, settings.timezone)
+                        val showPastBadge = !item.completedToday && !isClassOrEvent && isEndPast
                         CompactLedgerRow(
                             title = item.title,
                             subtitle = item.kind.uppercase(),
-                            trailingMetric = TimeFormatter.formatRange(item.startTime, item.endTime, settings.timeFormat),
+                            trailingMetric = if (!showPastBadge) TimeFormatter.formatRange(item.startTime, item.endTime, settings.timeFormat) else null,
+                            isCompletedOrPast = item.completedToday || (isClassOrEvent && isEndPast),
                             onClick = {
                                 scope.launch(Dispatchers.IO) {
                                     todayRepo.toggleScheduleCompletion(item.id, todayStr, !item.completedToday)
@@ -762,16 +890,46 @@ fun TodayScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                             },
+                            trailingContent = if (showPastBadge) {
+                                {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Past",
+                                            fontSize = 10.sp,
+                                            color = tokens.textMuted,
+                                            modifier = Modifier
+                                                .background(tokens.canvasBg, RoundedCornerShape(4.dp))
+                                                .border(HairlineBorder, tokens.borderSubtle, RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                        Text(
+                                            text = TimeFormatter.formatRange(item.startTime, item.endTime, settings.timeFormat),
+                                            fontSize = 12.sp,
+                                            color = tokens.textSecondary,
+                                            style = MaterialTheme.typography.bodySmall.tabularNums(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                         )
                     }
                     visibleIcs.forEach { occ ->
+                        val isPast = !occ.isAllDay && TimeFormatter.isEndTimePast(occ.endTime, settings.timezone)
                         CompactLedgerRow(
                             title = occ.title,
                             subtitle = "ICS FEED (READ-ONLY)",
                             trailingMetric = if (occ.isAllDay) "All day" else TimeFormatter.formatRange(occ.startTime, occ.endTime, settings.timeFormat),
+                            isCompletedOrPast = isPast,
                         )
                     }
                     activeTasks.forEach { task ->
+                        val taskIsPast = task.date < todayStr ||
+                            (task.time != null && TimeFormatter.isEndTimePast(task.time, settings.timezone))
                         CompactLedgerRow(
                             title = task.title,
                             subtitle = task.time?.let { TimeFormatter.formatTime(it, settings.timeFormat) } ?: "Task",
@@ -788,6 +946,21 @@ fun TodayScreen(
                                     tint = tokens.chkBorder,
                                     modifier = Modifier.size(18.dp),
                                 )
+                            },
+                            trailingContent = if (taskIsPast) {
+                                {
+                                    Text(
+                                        text = "Past",
+                                        fontSize = 10.sp,
+                                        color = tokens.textMuted,
+                                        modifier = Modifier
+                                            .background(tokens.canvasBg, RoundedCornerShape(4.dp))
+                                            .border(HairlineBorder, tokens.borderSubtle, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -848,10 +1021,14 @@ fun TodayScreen(
                     goalsToShow.forEach { goal ->
                         CompactLedgerRow(
                             title = goal.topicTitle,
-                            subtitle = "${goal.roadmapName} • Day ${goal.dayNumber}",
+                            subtitle = "${goal.roadmapName} • Milestone ${goal.dayNumber}",
                             onClick = {
+                                val wasZeroDay = todayMins == 0
                                 scope.launch(Dispatchers.IO) {
                                     roadmapRepo.toggleTopicDone(goal.topicId, true)
+                                }
+                                if (wasZeroDay) {
+                                    zeroMinGoalPrompt = goal
                                 }
                             },
                             leading = {
@@ -870,7 +1047,7 @@ fun TodayScreen(
                                                 title = goal.topicTitle,
                                                 roadmapId = goal.roadmapId,
                                                 topicId = goal.topicId,
-                                                linkedDisplayLabel = "${goal.roadmapName} • Day ${goal.dayNumber}",
+                                                linkedDisplayLabel = "${goal.roadmapName} • Milestone ${goal.dayNumber}",
                                                 startImmediately = true,
                                             )
                                             scope.launch {
@@ -895,6 +1072,64 @@ fun TodayScreen(
                                 color = tokens.textMuted,
                                 fontSize = 11.sp,
                             )
+                        }
+                    }
+                    zeroMinGoalPrompt?.let { goal ->
+                        Surface(
+                            color = tokens.canvasBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(HairlineBorder, tokens.borderStrong),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "0m logged today — quick-log \"${goal.topicTitle}\"?",
+                                    color = tokens.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(15, 30).forEach { mins ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                zeroMinGoalPrompt = null
+                                                scope.launch(Dispatchers.IO) {
+                                                    sessionRepo.logSession(
+                                                        title = goal.topicTitle,
+                                                        mode = "focus",
+                                                        durationMinutes = mins,
+                                                        interruptions = 0,
+                                                        timezone = settings.timezone,
+                                                        roadmapId = goal.roadmapId,
+                                                        topicId = goal.topicId,
+                                                    )
+                                                }
+                                            },
+                                            border = BorderStroke(HairlineBorder, tokens.accent),
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text("+${mins}m", color = tokens.accent, fontSize = 11.sp)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            zeroMinGoalPrompt = null
+                                            customZeroMinInput = "25"
+                                            showCustomZeroMinDialog = goal
+                                        },
+                                        border = BorderStroke(HairlineBorder, tokens.borderStrong),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text("Custom", color = tokens.textPrimary, fontSize = 11.sp)
+                                    }
+                                    TextButton(onClick = { zeroMinGoalPrompt = null }) {
+                                        Text("Dismiss", color = tokens.textMuted, fontSize = 11.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -928,9 +1163,37 @@ fun TodayScreen(
         }
     }
 
+    val dismissClockFocusModifier = if (editingClock) {
+        val fm = androidx.compose.ui.platform.LocalFocusManager.current
+        Modifier.clickable(
+            indication = null,
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+        ) {
+            val trimmed = clockDraft.trim()
+            val parsedMins = if (':' in trimmed) {
+                val parts = trimmed.split(':')
+                val h = parts.getOrNull(0)?.toIntOrNull()
+                val m = parts.getOrNull(1)?.toIntOrNull()
+                if (h != null && m != null && m in 0..59) (h * 60 + m) else null
+            } else {
+                trimmed.toIntOrNull()
+            }
+            if (parsedMins != null) {
+                val clamped = parsedMins.coerceIn(1, 240)
+                scope.launch(Dispatchers.IO) {
+                    settingsRepo.updateSettings { it.copy(focusDurationMins = clamped) }
+                }
+            }
+            editingClock = false
+            fm.clearFocus()
+        }
+    } else {
+        Modifier
+    }
+
     if (isTablet) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
+            modifier = Modifier.fillMaxSize().then(dismissClockFocusModifier).padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Column(
@@ -950,7 +1213,7 @@ fun TodayScreen(
         }
     } else {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(phoneScrollState).padding(16.dp),
+            modifier = Modifier.fillMaxSize().then(dismissClockFocusModifier).verticalScroll(phoneScrollState).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             headerCard()
@@ -1038,13 +1301,48 @@ fun TodayScreen(
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { showResetSafeguard = false; timerController.discardAndReset() }) {
+                    TextButton(onClick = { showResetSafeguard = false; timerController.discardWithoutLogging() }) {
                         Text("Discard", color = tokens.danger)
                     }
                     TextButton(onClick = { showResetSafeguard = false }) {
                         Text("Cancel", color = tokens.textMuted)
                     }
                 }
+            },
+        )
+    }
+
+    showCustomZeroMinDialog?.let { goal ->
+        AlertDialog(
+            onDismissRequest = { showCustomZeroMinDialog = null },
+            containerColor = tokens.surface,
+            title = { Text("Quick-log minutes", color = tokens.textPrimary) },
+            text = {
+                StudyNexusInput(
+                    value = customZeroMinInput,
+                    onValueChange = { customZeroMinInput = it.filter { c -> c.isDigit() }.take(3) },
+                    label = "Minutes (1–480)",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val mins = (customZeroMinInput.toIntOrNull() ?: 0).coerceIn(1, 480)
+                    showCustomZeroMinDialog = null
+                    scope.launch(Dispatchers.IO) {
+                        sessionRepo.logSession(
+                            title = goal.topicTitle,
+                            mode = "focus",
+                            durationMinutes = mins,
+                            interruptions = 0,
+                            timezone = settings.timezone,
+                            roadmapId = goal.roadmapId,
+                            topicId = goal.topicId,
+                        )
+                    }
+                }) { Text("Log", color = tokens.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomZeroMinDialog = null }) { Text("Cancel", color = tokens.textMuted) }
             },
         )
     }
@@ -1071,8 +1369,7 @@ fun TodayScreen(
                     timerState.config.mode == TimerMode.CONTINUOUS -> "CONTINUOUS"
                     else -> "FOCUS SESSION"
                 }
-                val s = timerState.remainingSecs
-                val clockText = "%02d:%02d".format(s / 60, s % 60)
+                val clockText = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(timerState.remainingSecs)
 
                 IconButton(
                     onClick = onToggleTheme,
@@ -1104,7 +1401,7 @@ fun TodayScreen(
                                     if (timerController.elapsedFocusSeconds() >= 60L) {
                                         timerController.stopAndLog()
                                     } else {
-                                        timerController.discardAndReset()
+                                        timerController.discardWithoutLogging()
                                     }
                                     showSanctuary = false
                                 },
@@ -1324,7 +1621,7 @@ fun TodayScreen(
                                                     title = g.topicTitle,
                                                     roadmapId = g.roadmapId,
                                                     topicId = g.topicId,
-                                                    linkedDisplayLabel = "${g.roadmapName} • Day ${g.dayNumber}",
+                                                    linkedDisplayLabel = "${g.roadmapName} • Milestone ${g.dayNumber}",
                                                     startImmediately = false,
                                                 )
                                                 showGoalPicker = false
@@ -1338,7 +1635,7 @@ fun TodayScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            Text("Day ${g.dayNumber}", fontSize = 11.sp, color = tokens.textMuted)
+                                            Text("Milestone ${g.dayNumber}", fontSize = 11.sp, color = tokens.textMuted)
                                         }
                                     }
                                 }

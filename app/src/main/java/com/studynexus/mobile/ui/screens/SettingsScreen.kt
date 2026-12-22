@@ -263,6 +263,53 @@ fun SettingsScreen(
         }
     }
 
+    val exportTemplateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val template = """
+                    {
+                      "id": "custom-carbon",
+                      "name": "Custom Carbon",
+                      "base": "dark",
+                      "colors": {
+                        "--canvas-bg": "#161615",
+                        "--surface": "#1C1C1A",
+                        "--surface-hover": "#232320",
+                        "--surface-active": "#292925",
+                        "--border-subtle": "#282825",
+                        "--border-strong": "#3B3B36",
+                        "--text-primary": "#ECEAE4",
+                        "--text-secondary": "#AAA69C",
+                        "--text-muted": "#726F67",
+                        "--accent": "#DF7443",
+                        "--accent-ink": "#161615",
+                        "--topbar-bg": "#0C0C0B"
+                      },
+                      "swatches": [
+                        "#5C799E",
+                        "#5F8C84",
+                        "#7A5BB0",
+                        "#BD6B48",
+                        "#4E815D",
+                        "#9E5B74",
+                        "#8C7644",
+                        "#687A86"
+                      ]
+                    }
+                """.trimIndent()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(template.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not open destination file.")
+                }
+                statusMsg = "Exported starter template.sntheme."
+            }.onFailure { statusMsg = "Template export failed: ${it.message}" }
+        }
+    }
+
     val pagerState = rememberPagerState(initialPage = activeTab.ordinal) { SettingsTab.entries.size }
     LaunchedEffect(activeTab) {
         if (!pagerState.isScrollInProgress && pagerState.currentPage != activeTab.ordinal) {
@@ -456,7 +503,7 @@ fun SettingsScreen(
                             StudyNexusInput(value = customQuoteAuthor, onValueChange = { customQuoteAuthor = it }, label = "Custom Quote Author (optional)")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Auto-start Pomodoro cycles", color = tokens.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                            Text("Auto-start next Focus after Break", color = tokens.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
                             SettingsSwitch(checked = settings.autoStartPomodoro, onCheckedChange = { checked -> scope.launch(Dispatchers.IO) { settingsRepo.updateSettings { it.copy(autoStartPomodoro = checked) } } })
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -536,6 +583,35 @@ fun SettingsScreen(
                             SettingsSwitch(
                                 checked = localPrefs.vibrateEnabled,
                                 onCheckedChange = { checked -> localPrefsRepo.update { it.copy(vibrateEnabled = checked) } },
+                            )
+                        }
+                        HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
+                        Text("Class & .ics pre-reminder", color = tokens.textSecondary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0 to "Off", 5 to "5m", 10 to "10m", 15 to "15m").forEach { (mins, label) ->
+                                StudyNexusOptionChip(
+                                    label = label,
+                                    selected = localPrefs.classReminderMins == mins,
+                                    onClick = {
+                                        localPrefsRepo.update { it.copy(classReminderMins = mins) }
+                                        scope.launch(Dispatchers.IO) {
+                                            com.studynexus.mobile.timer.StudyReminderScheduler.rescheduleAll(context)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Timed one-off task reminders", color = tokens.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
+                            SettingsSwitch(
+                                checked = localPrefs.taskRemindersEnabled,
+                                onCheckedChange = { checked ->
+                                    localPrefsRepo.update { it.copy(taskRemindersEnabled = checked) }
+                                    scope.launch(Dispatchers.IO) {
+                                        com.studynexus.mobile.timer.StudyReminderScheduler.rescheduleAll(context)
+                                    }
+                                },
                             )
                         }
                         HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
@@ -706,7 +782,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionEyebrow("DARK THEMES")
+                        SectionEyebrow("DARK MODE THEME")
                         ThemeOptionRow(
                             name = "Warm Carbon (Built-in)",
                             isActive = activeThemeId == "dark",
@@ -730,7 +806,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionEyebrow("LIGHT THEMES")
+                        SectionEyebrow("LIGHT MODE THEME")
                         ThemeOptionRow(
                             name = "Warm Alabaster (Built-in)",
                             isActive = activeThemeId == "light",
@@ -760,24 +836,17 @@ fun SettingsScreen(
                                 onClick = { importThemeLauncher.launch(arrayOf("application/json", "*/*")) },
                                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).height(44.dp),
                             ) {
-                                Text("Import .sntheme", color = tokens.textPrimary, fontSize = 12.sp)
+                                Text("Import .sntheme", color = tokens.textPrimary, fontSize = 12.sp, maxLines = 1)
                             }
                             OutlinedButton(
-                                onClick = {
-                                    val template = """{"id":"custom-carbon","name":"Custom Carbon","base":"dark","colors":{"--canvas-bg":"#161615","--surface":"#1C1C1A","--border-subtle":"#282825","--text-primary":"#ECEAE4","--accent":"#DF7443"}}"""
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_TEXT, template)
-                                    }
-                                    context.startActivity(Intent.createChooser(share, "Export .sntheme Template"))
-                                },
+                                onClick = { exportTemplateLauncher.launch("template.sntheme") },
                                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).height(44.dp),
                             ) {
-                                Text("Export Template", color = tokens.textPrimary, fontSize = 12.sp)
+                                Text("Starter Template", color = tokens.textPrimary, fontSize = 12.sp, maxLines = 1)
                             }
                         }
                     }
@@ -793,6 +862,12 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SectionEyebrow("STREAK POLICY")
+                        Text(
+                            text = "Why changes wait until tomorrow: tightening applies today, while loosening (lower daily goal, Flexible mode, or added rest days) starts tomorrow so an active streak can't be gamed.",
+                            fontSize = 11.sp,
+                            color = tokens.textMuted,
+                            lineHeight = 16.sp,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             StreakPolicyMode.entries.forEach { mode ->
                                 StudyNexusOptionChip(
@@ -928,7 +1003,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionEyebrow("LOCAL JSON BACKUP (STUDYNEXUS-DESKTOP-1.0)")
+                        SectionEyebrow("LOCAL JSON BACKUP")
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "Include themes in backup (syncThemes)",
@@ -1030,6 +1105,8 @@ fun SettingsScreen(
                                                     )
                                                 }
                                                 gDriveSync.uploadSnapshot(json)
+                                                runCatching { gDriveSync.listSnapshots(15) }
+                                                    .onSuccess { list -> driveSnapshots = list }
                                             }.onFailure { statusMsg = "Drive upload failed: ${it.message}. Use Export JSON." }
                                         }
                                     },
@@ -1044,7 +1121,7 @@ fun SettingsScreen(
                                         showSnapshotPicker = true
                                         loadingSnapshots = true
                                         scope.launch {
-                                            runCatching { gDriveSync.listSnapshots(10) }
+                                            runCatching { gDriveSync.listSnapshots(15) }
                                                 .onSuccess { list -> driveSnapshots = list }
                                                 .onFailure { statusMsg = "Could not list snapshots: ${it.message}" }
                                             loadingSnapshots = false
@@ -1091,7 +1168,9 @@ fun SettingsScreen(
                                 }
                             }
                             OutlinedButton(
-                                onClick = { gDriveSync.disconnect() },
+                                onClick = {
+                                    scope.launch { gDriveSync.revokeAndDisconnect() }
+                                },
                                 border = BorderStroke(HairlineBorder, tokens.danger),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1192,10 +1271,10 @@ fun SettingsScreen(
                         }
                         if (showSyncGuide) {
                             Text(
-                                text = "• Zero StudyNexus servers: your data stays on-device and in your own hidden Google Drive appDataFolder.\n" +
-                                    "• Timestamped snapshots: every upload creates a new .json.gz file so earlier backups stay recoverable.\n" +
-                                    "• Replace all: best for clean device handoffs. Automatically saves a local safety backup first.\n" +
-                                    "• Merge: combines new rows by ID if both devices were used offline.",
+                                text = "• Zero StudyNexus servers: your data stays on-device in SQLite and in your hidden Google Drive appDataFolder.\n" +
+                                    "• 7 + 7 snapshot history: Desktop and Android each keep their latest 7 snapshots independently so neither device prunes the other.\n" +
+                                    "• Background uploads: Desktop uploads on full quit (not tray minimize); Android queues uploads via WorkManager after sessions or when backgrounded.\n" +
+                                    "• Primary device habit: pick one primary device per study block. Use Replace all (auto-saves a local safety backup for Undo last replace) on clean handoffs, or Merge if both devices were used offline.",
                                 fontSize = 12.sp,
                                 color = tokens.textSecondary,
                                 lineHeight = 18.sp,
@@ -1323,14 +1402,33 @@ fun SettingsScreen(
                                         }
                                     },
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = if (idx == 0) "Latest · $tsLabel UTC" else "$tsLabel UTC",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (idx == 0) tokens.accent else tokens.textPrimary,
-                                    )
-                                    Text("${snap.platformLabel} · ${snap.name} · ${kb} KB", fontSize = 10.sp, color = tokens.textMuted)
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "$tsLabel UTC",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (idx == 0) tokens.accent else tokens.textPrimary,
+                                        )
+                                        Text(
+                                            text = snap.platformLabel.uppercase(),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textSecondary,
+                                        )
+                                        if (idx == 0) {
+                                            Text(
+                                                text = "LATEST",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.accent,
+                                            )
+                                        }
+                                    }
+                                    Text("${snap.name} · ${kb} KB", fontSize = 10.sp, color = tokens.textMuted)
                                 }
                             }
                         }

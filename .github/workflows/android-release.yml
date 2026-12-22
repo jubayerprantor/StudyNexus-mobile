@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version label for manual APK artifact (e.g. v0.1.0-beta.1)'
+        description: 'Version label for manual APK artifact (e.g. v0.1.0-beta.2)'
         required: false
         default: 'manual-preview'
 
@@ -36,8 +36,8 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Run :core JVM unit & golden tests
-        run: ./gradlew :core:test --no-daemon
+      - name: Run :core & :app JVM unit tests
+        run: ./gradlew :core:test :app:testDebugUnitTest --no-daemon
 
       - name: Resolve release tag & prerelease flag
         id: meta
