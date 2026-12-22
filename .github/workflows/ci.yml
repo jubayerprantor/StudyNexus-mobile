@@ -11,6 +11,8 @@ on:
       - 'LICENSE'
       - '.gitignore'
       - '.github/assets/**'
+      - '.github/workflows/discord-release.yml'
+      - '.github/workflows/android-release.yml'
   pull_request:
     branches:
       - main
@@ -21,6 +23,8 @@ on:
       - 'LICENSE'
       - '.gitignore'
       - '.github/assets/**'
+      - '.github/workflows/discord-release.yml'
+      - '.github/workflows/android-release.yml'
 
 jobs:
   test-and-compile:
