@@ -82,7 +82,7 @@ internal class DriveTokenStore(private val prefs: SharedPreferences, private val
         }.apply()
     }
 
-    /** Versions before beta 3 stored the sign-in as plain text. */
+    /** Versions before 0.1.0-rc.1 stored the sign-in as plain text. */
     fun encryptOldTokens() {
         val plain = KEYS.mapNotNull { key -> prefs.getString(key, null)?.takeIf { it.isNotBlank() && !it.startsWith(PREFIX) }?.let { key to it } }
         if (plain.isEmpty()) return

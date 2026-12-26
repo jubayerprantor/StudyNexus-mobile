@@ -58,7 +58,7 @@ object UpdateChecker {
     internal fun newestFor(current: String, tags: Collection<String>): String? =
         tags.filter { VERSION.matches(it) && ('-' in current || '-' !in it) }.maxWithOrNull(::compareVersions)
 
-    /** Semantic versioning order: 0.1.0-beta.2 < 0.1.0-beta.10 < 0.1.0. */
+    /** Semantic versioning order: 0.1.0-beta.2 < 0.1.0-beta.10 < 0.1.0-rc.1 < 0.1.0. */
     internal fun compareVersions(a: String, b: String): Int {
         fun numbers(v: String) = v.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val (na, nb) = numbers(a) to numbers(b)

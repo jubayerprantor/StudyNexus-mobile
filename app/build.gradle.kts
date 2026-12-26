@@ -21,7 +21,7 @@ android {
             ?.trim()
             ?.removePrefix("v")
             ?.takeIf { it.isNotBlank() }
-            ?: "0.1.0-beta.3"
+            ?: "0.1.0-rc.1"
         versionCode = appVersionCode
         versionName = appVersionName
         manifestPlaceholders["oauthScheme"] = "com.studynexus.mobile"

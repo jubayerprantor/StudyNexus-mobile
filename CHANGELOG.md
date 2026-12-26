@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.3 (not released yet)
+## 0.1.0-rc.1 (not released yet)
 
 **Your streak number may go down after this update.** Streaks now follow the same rules as the desktop app: a day counts only when you reach your daily minutes, and a freeze covers a missed day only when you really had one. No study time is changed or lost.
 

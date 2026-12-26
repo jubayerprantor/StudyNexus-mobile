@@ -61,7 +61,7 @@ If unset, the app runs normally with Local Folder Backup and JSON Export/Import 
 
 ## GitHub Actions `.apk` Releases & Signing
 
-Pushing a version tag matching `v*` (e.g., `v0.1.0-beta.3`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
+Pushing a version tag matching `v*` (e.g., `v0.1.0-rc.1`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
 
 Optional repository secrets in GitHub **Settings → Secrets and variables → Actions**:
 - `ANDROID_KEYSTORE_BASE64`: Base64-encoded `.jks` / `.keystore` file.

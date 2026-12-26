@@ -144,7 +144,7 @@ class DriveSignInTest {
 
     @Test
     fun onlyThisProjectsReleasesAreOpened() {
-        val release = "${UpdateChecker.RELEASES_PAGE}/tag/v0.1.0-beta.3"
+        val release = "${UpdateChecker.RELEASES_PAGE}/tag/v0.1.0-rc.1"
         assertEquals(release, UpdateChecker.safeReleaseUrl(release))
         assertEquals(UpdateChecker.RELEASES_PAGE, UpdateChecker.safeReleaseUrl("https://example.com/app.apk"))
         assertEquals(UpdateChecker.RELEASES_PAGE, UpdateChecker.safeReleaseUrl(null))
