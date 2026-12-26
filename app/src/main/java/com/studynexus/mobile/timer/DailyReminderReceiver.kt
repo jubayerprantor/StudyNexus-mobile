@@ -27,9 +27,9 @@ class DailyReminderReceiver : BroadcastReceiver() {
         val settings = container.settingsRepo.settingsFlow.value
         val zone = runCatching { ZoneId.of(settings.timezone) }.getOrDefault(ZoneId.systemDefault())
         val today = LocalDate.now(zone)
-        val loggedToday = container.sessionRepo.dailyMinutesTotals()[today] ?: 0
+        val streak = container.sessionRepo.streakSummary(today, container.settingsRepo.listStreakPolicyRules())
 
-        if (loggedToday < settings.minDailyMinutes) {
+        if (!streak.todayQualified) {
             ensureChannel(context)
             val nm = context.getSystemService(NotificationManager::class.java)
             val openIntent = PendingIntent.getActivity(
@@ -41,7 +41,7 @@ class DailyReminderReceiver : BroadcastReceiver() {
             val notif = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle("Keep your StudyNexus streak alive")
-                .setContentText("Log ${settings.minDailyMinutes}m today to protect your streak.")
+                .setContentText("Log ${streak.minDailyMinutes - streak.todayMinutes}m more today to protect your streak.")
                 .setContentIntent(openIntent)
                 .setAutoCancel(true)
                 .build()

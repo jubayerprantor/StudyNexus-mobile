@@ -1,7 +1,10 @@
 package com.studynexus.mobile.data.repos
 
 import android.content.ContentValues
+import com.studynexus.core.streak.DayActivity
 import com.studynexus.core.streak.StreakEngine
+import com.studynexus.core.streak.StreakPolicyRule
+import com.studynexus.core.streak.StreakSummary
 import com.studynexus.mobile.data.StudyNexusDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -200,15 +203,9 @@ class SessionRepository(private val dbHelper: StudyNexusDatabase) {
         notifyChanged()
     }
 
-    fun listExplicitFreezeDates(): Set<LocalDate> {
-        val dates = mutableSetOf<LocalDate>()
-        dbHelper.readableDatabase.rawQuery("SELECT used_for_date FROM freeze_event", null).use { c ->
-            while (c.moveToNext()) {
-                runCatching { LocalDate.parse(c.getString(0)) }.getOrNull()?.let { dates.add(it) }
-            }
-        }
-        return dates
-    }
+    /** The streak as of [today], replayed from every session under [rules]. */
+    fun streakSummary(today: LocalDate, rules: List<StreakPolicyRule>): StreakSummary =
+        StreakEngine.computeStreak(dailyMinutesTotals().map { (day, minutes) -> DayActivity(day, minutes) }, today, rules)
 
     /**
      * Direct SQL aggregation across all sessions (`GROUP BY local_date`) so streak calculations
@@ -229,7 +226,6 @@ class SessionRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     suspend fun dailyMinutesTotalsIo(): Map<LocalDate, Int> = withContext(Dispatchers.IO) { dailyMinutesTotals() }
-    suspend fun listExplicitFreezeDatesIo(): Set<LocalDate> = withContext(Dispatchers.IO) { listExplicitFreezeDates() }
     suspend fun listRecentSessionsIo(
         limit: Int = 200,
         roadmapId: String? = null,

@@ -16,6 +16,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import com.studynexus.core.timer.SessionLengths
 import com.studynexus.core.timer.TimerConfig
 import com.studynexus.core.timer.TimerEngine
 import com.studynexus.core.timer.TimerMode
@@ -63,6 +64,7 @@ class TimerController(
 
     private val _linkedRoadmapId = MutableStateFlow<String?>(null)
     private val _linkedTopicId = MutableStateFlow<String?>(null)
+    val linkedTopicId: StateFlow<String?> = _linkedTopicId.asStateFlow()
     private val _linkedLabel = MutableStateFlow<String?>(null)
     val linkedLabel: StateFlow<String?> = _linkedLabel.asStateFlow()
 
@@ -79,14 +81,37 @@ class TimerController(
         _pendingTopicCompletion.value = null
     }
 
+    private var lastLogged: Pair<String?, Long>? = null
+
+    /**
+     * Whether study time may be added to a topic by hand. During a session, or right after one was
+     * logged for the topic, that would count it twice.
+     */
+    fun canAddTime(topicId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val (loggedId, atMs) = lastLogged ?: (null to 0L)
+        val justLogged = loggedId == topicId && nowMs - atMs < JUST_LOGGED_MS
+        return _timerState.value.phase == TimerPhase.IDLE && !justLogged
+    }
+
+    /** Changes the lengths of the next session only. The usual ones are in Settings. */
+    fun setSessionLengths(focusMins: Int, breakMins: Int) {
+        _timerState.value = TimerEngine.setSessionLengths(_timerState.value, SessionLengths(focusMins * 60, breakMins * 60))
+    }
+
     init {
         loadCheckpointIfAny()
         scope.launch {
+            var usualMode = toConfig(settingsRepo.settingsFlow.value).mode
             settingsRepo.settingsFlow.collect { settings ->
+                val usual = toConfig(settings)
                 val current = _timerState.value
-                if (!current.isRunning && current.phase == TimerPhase.IDLE && !_recoveredCrash.value) {
-                    _timerState.value = TimerEngine.reset(toConfig(settings))
-                }
+                val isIdle = current.phase == TimerPhase.IDLE
+                val mode = if (isIdle && usual.mode != usualMode) usual.mode else current.config.mode
+                usualMode = usual.mode
+                _timerState.value = TimerEngine.setUsualLengths(
+                    current.copy(config = current.config.copy(mode = mode, autoStartNextPomodoro = usual.autoStartNextPomodoro)),
+                    SessionLengths(usual.focusDurationSecs, usual.breakDurationSecs),
+                )
             }
         }
     }
@@ -102,7 +127,8 @@ class TimerController(
     fun selectMode(mode: TimerMode) {
         val current = _timerState.value
         if (current.isRunning || current.phase != TimerPhase.IDLE) return
-        _timerState.value = TimerEngine.reset(current.config.copy(mode = mode))
+        val idle = TimerEngine.reset(current)
+        _timerState.value = idle.copy(config = idle.config.copy(mode = mode))
     }
 
     fun focusTopic(
@@ -161,14 +187,11 @@ class TimerController(
     fun skipBreak() {
         val current = _timerState.value
         if (current.phase != TimerPhase.BREAK) return
-        val next = TimerState(
-            config = current.config,
+        val next = current.copy(
             phase = TimerPhase.FOCUS,
             isRunning = current.config.autoStartNextPomodoro,
             phaseTargetSecs = current.config.focusDurationSecs,
             phaseElapsedMs = 0L,
-            sessionFocusMs = current.sessionFocusMs,
-            interruptions = current.interruptions,
             lastStartedAtMs = if (current.config.autoStartNextPomodoro) System.currentTimeMillis() else null,
         )
         _timerState.value = next
@@ -213,6 +236,7 @@ class TimerController(
             topicId = _linkedTopicId.value,
         )
         val topicId = _linkedTopicId.value
+        lastLogged = topicId to System.currentTimeMillis()
         if (summary.loggedMinutes >= 5 && topicId != null) {
             _pendingTopicCompletion.value = PendingTopicCompletion(
                 topicId = topicId,
@@ -227,7 +251,6 @@ class TimerController(
         val res = TimerEngine.stopAndLog(_timerState.value, System.currentTimeMillis())
         res.completedSession?.let { logCompletedSession(it) }
         _timerState.value = res.state
-        _linkedLabel.value = null
         clearCheckpoint()
         cancelPhaseAlarm()
         StrictFocusBlocker.dismissOverlay(context)
@@ -238,8 +261,7 @@ class TimerController(
 
     fun discardWithoutLogging() {
         _recoveredCrash.value = false
-        _timerState.value = computeDiscardState(_timerState.value.config)
-        _linkedLabel.value = null
+        _timerState.value = computeDiscardState(_timerState.value)
         clearCheckpoint()
         cancelPhaseAlarm()
         StrictFocusBlocker.dismissOverlay(context)
@@ -409,10 +431,15 @@ class TimerController(
                         sessionFocusMs = c.getLong(7),
                         interruptions = c.getInt(8),
                         lastStartedAtMs = null,
+                        // The session may have had its own lengths, so remember the usual ones.
+                        usualLengths = toConfig(settingsRepo.settingsFlow.value)
+                            .let { SessionLengths(it.focusDurationSecs, it.breakDurationSecs) }
+                            .takeIf { it != SessionLengths(cfg.focusDurationSecs, cfg.breakDurationSecs) },
                     )
                     _sessionTitle.value = c.getString(9)
                     _linkedRoadmapId.value = c.getString(10)
                     _linkedTopicId.value = c.getString(11)
+                    _linkedLabel.value = c.getString(9).takeIf { !c.isNull(11) }
                     _recoveredCrash.value = true
                 }
             }
@@ -435,6 +462,7 @@ class TimerController(
 
     companion object {
         private const val ALARM_REQ_CODE = 2001
+        private const val JUST_LOGGED_MS = 5 * 60_000L
 
         internal fun computeElapsedFocusSeconds(state: TimerState, nowMs: Long): Long {
             val effective = if (state.isRunning) {
@@ -445,7 +473,7 @@ class TimerController(
             return effective.sessionFocusMs / 1000L
         }
 
-        internal fun computeDiscardState(config: TimerConfig): TimerState = TimerEngine.reset(config)
+        internal fun computeDiscardState(state: TimerState): TimerState = TimerEngine.reset(state)
     }
 }
 

@@ -13,13 +13,17 @@ import com.studynexus.mobile.data.repos.TodayRepository
 import com.studynexus.mobile.sync.AutoBackupManager
 import com.studynexus.mobile.sync.GDriveSync
 import com.studynexus.mobile.sync.IcsAutoRefreshManager
+import com.studynexus.mobile.timer.DailyReminderReceiver
 import com.studynexus.mobile.timer.StudyReminderScheduler
 import com.studynexus.mobile.timer.TimerController
+import com.studynexus.mobile.ui.components.Messages
 import com.studynexus.mobile.ui.theme.ThemePackRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
@@ -39,12 +43,18 @@ class StudyNexusAppContainer private constructor(appContext: Context) {
     val backupRepo = BackupRepository(dbHelper, settingsRepo, sessionRepo, todayRepo, roadmapRepo, timetableRepo)
     val themePackRepo = ThemePackRepository(appContext)
     val gDriveSync = GDriveSync(appContext)
+    val messages = Messages(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     val timerController = TimerController(appContext, dbHelper, settingsRepo, sessionRepo)
 
     init {
         IcsAutoRefreshManager.ensurePeriodicScheduled(appContext)
         appScope.launch(Dispatchers.IO) {
-            StudyReminderScheduler.rescheduleAll(appContext)
+            // Android drops alarms when it force-stops an app, so set them again on every start.
+            val prefs = localPrefs.flow.value
+            DailyReminderReceiver.schedule(appContext, prefs.dailyReminderTime, prefs.dailyReminderEnabled)
+            settingsRepo.settingsFlow.map { it.timezone to it.timeFormat }.distinctUntilChanged().collect {
+                StudyReminderScheduler.rescheduleAll(appContext)
+            }
         }
         appScope.launch {
             merge(
@@ -74,6 +84,8 @@ class StudyNexusAppContainer private constructor(appContext: Context) {
                             }
                         }
                         Lifecycle.Event.ON_STOP -> {
+                            // Android may close the app from now on.
+                            messages.flush()
                             if (localPrefs.getLocalDataRevision() > localPrefs.getLastUploadedRevision()) {
                                 AutoBackupManager.scheduleUpload(appContext, isAfterSession = false)
                             }

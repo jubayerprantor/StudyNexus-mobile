@@ -1,6 +1,8 @@
 package com.studynexus.mobile.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -136,6 +138,9 @@ fun StudyNexusTheme(
     CompositionLocalProvider(LocalStudyNexusTokens provides tokens) {
         MaterialTheme(
             colorScheme = colorScheme,
+            typography = StudyNexusTypography,
+            // Dialogs and sheets.
+            shapes = Shapes(extraLarge = RoundedCornerShape(12.dp)),
             content = content,
         )
     }

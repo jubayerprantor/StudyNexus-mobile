@@ -12,9 +12,9 @@ class SchemaMigrationsTest {
         sql.replace("\r\n", "\n").trim()
 
     @Test
-    fun `defines strictly sequential versions 1 through 6`() {
-        assertEquals(listOf(1, 2, 3, 4, 5, 6), SchemaMigrations.MIGRATIONS.map { it.version })
-        assertEquals(6, SchemaMigrations.LATEST_SCHEMA_VERSION)
+    fun `defines strictly sequential versions 1 through 9`() {
+        assertEquals((1..9).toList(), SchemaMigrations.MIGRATIONS.map { it.version })
+        assertEquals(9, SchemaMigrations.LATEST_SCHEMA_VERSION)
         for (migration in SchemaMigrations.MIGRATIONS) {
             assertTrue(migration.sql.isNotBlank(), "Migration ${migration.name} SQL should not be blank")
         }
@@ -25,6 +25,7 @@ class SchemaMigrationsTest {
         val migrationsDir = listOf(
             File("StudyNexus-main/src-tauri/migrations"),
             File("../StudyNexus-main/src-tauri/migrations"),
+            File("../../StudyNexus/src-tauri/migrations"),
         ).firstOrNull { it.isDirectory }
 
         assumeTrue(migrationsDir != null, "StudyNexus-main not present (e.g. CI checkout)")

@@ -1,37 +1,44 @@
-# StudyNexus Sync & Privacy Architecture
+# Sync and privacy
 
-StudyNexus is built **local-first with zero StudyNexus accounts or servers**. Your study data stays on your device in SQLite, and cross-device sync uses **encrypted-in-transit, immutable `.json.gz` snapshots** stored in your own Google Drive hidden app folder (`drive.appdata`).
+## What stays where
 
----
+- **On your phone:** your study data is in the app's private storage. There is no StudyNexus account, server, tracking or advertising.
+- **In Google Drive, only if you connect it:** backups go to a hidden app folder in your own Drive. StudyNexus can't see your other files. The sign-in is stored encrypted on the phone, and disconnecting revokes it.
+- **In files or a folder you choose:** backups you save yourself.
 
-## Why Snapshots Instead of Live Sync?
+**Backups are not encrypted by StudyNexus.** They contain everything in the app, including your notes and calendar links. A private calendar link lets anyone who has it read that calendar, so don't share a backup. Data going to and from Google Drive is protected by HTTPS.
 
-1. **Zero central server & zero tracking:** There is no StudyNexus backend storing your study history, roadmaps, or account credentials.
-2. **Scoped `drive.appdata` privacy:** Google Drive only grants StudyNexus access to its own hidden app folder — it cannot read, list, or touch any of your personal Drive files.
-3. **SQLite WAL safety:** Syncing live SQLite `.db` / `-wal` files directly risks database corruption when two devices write at once. Exporting portable `studynexus-desktop-1.0` JSON snapshots guarantees clean, atomic restores.
+## When the app uses the internet
 
----
+| What | When |
+| :--- | :--- |
+| Google Drive | Only after you connect it |
+| Calendar links | When you add one, and about every hour after that |
+| GitHub | When you press **Check for updates** |
 
-## 7 + 7 Per-Platform Rotation & Background Uploads
+Anything you open, such as a resource link, goes to your browser.
 
-- **Independent `7 + 7` Pools:** Desktop (`sn-backup-*-desktop.json.gz`) and Android (`sn-backup-*-android.json.gz`) each keep their **latest 7 snapshots** on Google Drive. Android never prunes Desktop snapshots, and Desktop never prunes Android snapshots.
-- **Desktop Auto-Upload:** Desktop uploads automatically on **full quit** (minimizing to the system tray does not trigger a quit upload).
-- **Android Background Upload:** Android schedules a `WorkManager` upload (requiring network connectivity) after completed sessions or when backgrounded (`ON_STOP`) if local data changed since the last upload.
-- **Primary Device Habit:** Use one primary device per study block so the newest snapshot is always clear. Restores are **always explicit** — neither Desktop nor Android ever overwrites your local database automatically on startup.
+## How sync works
 
----
+StudyNexus saves whole backups instead of syncing live. A database that two devices write to at once can break; a finished backup can't.
 
-## Merge vs. Replace All
+- Google Drive keeps the last **7 backups from your phone** and **7 from your computer**. Neither deletes the other's.
+- The phone can save one by itself after a session or once a day (Settings → Backup). It needs an internet connection.
+- The desktop app saves one when you quit it completely.
+- **Nothing is ever restored by itself.**
 
-| Mode | What it does | Best used when |
-| --- | --- | --- |
-| **Replace all** | Wipes local tables cleanly and mirrors the selected snapshot exactly. | **Clean device handoff** (e.g., finished on Desktop, picking up Android). |
-| **Merge** | Inserts missing rows by UUID (`INSERT OR IGNORE`) without deleting local rows. | **Both devices used offline** and you want to combine new sessions/tasks/roadmaps from both. |
+To move to another device, press **Sync now** here, then restore the latest backup there with **Replace all**.
 
----
+## Merge or replace
 
-## Built-In Safeguards Against Accidental Deletions
+| | What it does | Use it when |
+| :--- | :--- | :--- |
+| **Merge** | Adds what is missing. If an item is in both, the newer change wins. | You used both devices and want to keep both. |
+| **Replace all** | Removes the data on this phone and puts the backup in its place. | You are moving from one device to the other. |
 
-1. **Timestamped Snapshot History:** Browse up to 15 recent snapshots (`DESKTOP` / `ANDROID` badges, with a single global `LATEST` badge on the newest file) and restore any earlier point in time.
-2. **Pre-Restore Diff Preview:** Before confirming a restore, StudyNexus compares the snapshot's counts (`roadmaps · topics · sessions · schedules · tasks`) against your local device so accidental deletions stand out immediately.
-3. **Automatic Pre-Restore Safety Backup (`Undo last replace`):** Before **Replace all** wipes local SQLite, StudyNexus saves a rotated local `pre-restore-safety-*.json.gz` backup (keeping the latest 5) so you can undo a bad restore in one tap.
+## If something goes wrong
+
+- Before you restore from Google Drive, the app compares the backup with your phone and warns you if it holds less.
+- Before a replace or **Clear all data**, the app saves a copy on your phone. **Undo the last replace or clear** brings it back. The last 5 copies are kept.
+- If a restore fails, your data stays as it was.
+- Removing the app deletes its data and those copies. Save a backup first.

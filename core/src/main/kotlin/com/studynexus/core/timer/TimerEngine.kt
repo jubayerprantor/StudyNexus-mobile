@@ -22,6 +22,8 @@ data class TimerConfig(
     val autoStartNextPomodoro: Boolean = false,
 )
 
+data class SessionLengths(val focusSecs: Int, val breakSecs: Int)
+
 data class SessionSummary(
     val mode: TimerMode,
     val loggedMinutes: Int,
@@ -32,11 +34,13 @@ data class TimerState(
     val config: TimerConfig = TimerConfig(),
     val phase: TimerPhase = TimerPhase.IDLE,
     val isRunning: Boolean = false,
-    val phaseTargetSecs: Int = 25 * 60,
+    val phaseTargetSecs: Int = config.focusDurationSecs,
     val phaseElapsedMs: Long = 0L,
     val sessionFocusMs: Long = 0L,
     val interruptions: Int = 0,
     val lastStartedAtMs: Long? = null,
+    /** The usual lengths while [config] holds different ones for this session only. */
+    val usualLengths: SessionLengths? = null,
 ) {
     val remainingSecs: Int
         get() = when (config.mode) {
@@ -66,7 +70,7 @@ object TimerEngine {
         val nextPhase = if (state.phase == TimerPhase.IDLE) TimerPhase.FOCUS else state.phase
         val targetSecs = when {
             state.phase == TimerPhase.IDLE && state.config.mode == TimerMode.CONTINUOUS -> 0
-            state.phase == TimerPhase.IDLE -> state.config.focusDurationSecs
+            state.phase == TimerPhase.IDLE -> state.phaseTargetSecs
             else -> state.phaseTargetSecs
         }
         return state.copy(
@@ -126,7 +130,7 @@ object TimerEngine {
                 if (state.config.mode == TimerMode.FOCUS) {
                     val logged = durationSecondsToMinutes(totalFocusMs / 1000L)
                     TimerAdvanceResult(
-                        state = TimerState(config = state.config),
+                        state = reset(state),
                         completedSession = logged?.let {
                             SessionSummary(TimerMode.FOCUS, it, state.interruptions)
                         },
@@ -150,8 +154,7 @@ object TimerEngine {
 
             TimerPhase.BREAK -> {
                 val nextState = if (state.config.autoStartNextPomodoro) {
-                    TimerState(
-                        config = state.config,
+                    state.copy(
                         phase = TimerPhase.FOCUS,
                         isRunning = true,
                         phaseTargetSecs = state.config.focusDurationSecs,
@@ -161,8 +164,7 @@ object TimerEngine {
                         lastStartedAtMs = nowMs,
                     )
                 } else {
-                    TimerState(
-                        config = state.config,
+                    state.copy(
                         phase = TimerPhase.FOCUS,
                         isRunning = false,
                         phaseTargetSecs = state.config.focusDurationSecs,
@@ -195,7 +197,7 @@ object TimerEngine {
             )
         }
         return TimerAdvanceResult(
-            state = TimerState(config = state.config),
+            state = reset(state),
             completedSession = summary,
         )
     }
@@ -208,4 +210,42 @@ object TimerEngine {
     }
 
     fun reset(config: TimerConfig): TimerState = TimerState(config = config)
+
+    /** Ends the session. Lengths that were set for it alone go back to the usual ones. */
+    fun reset(state: TimerState): TimerState {
+        val usual = state.usualLengths ?: return reset(state.config)
+        return reset(state.config.copy(focusDurationSecs = usual.focusSecs, breakDurationSecs = usual.breakSecs))
+    }
+
+    /** Changes the lengths of the next session only. Does nothing once a session has started. */
+    fun setSessionLengths(state: TimerState, lengths: SessionLengths): TimerState {
+        if (state.phase != TimerPhase.IDLE || state.config.mode == TimerMode.CONTINUOUS) return state
+        val usual = state.usualLengths ?: state.config.lengths
+        return state.copy(
+            config = state.config.with(lengths),
+            phaseTargetSecs = lengths.focusSecs,
+            usualLengths = usual.takeIf { it != lengths },
+        )
+    }
+
+    /**
+     * Applies new usual lengths. Lengths set for one session stay while it runs, or while it waits
+     * to start if the usual ones are the same as before.
+     */
+    fun setUsualLengths(state: TimerState, lengths: SessionLengths): TimerState {
+        val idle = state.phase == TimerPhase.IDLE
+        val usual = state.usualLengths
+        if (usual != null && (!idle || usual == lengths)) return state.copy(usualLengths = lengths)
+        val focusChanged = state.config.focusDurationSecs != lengths.focusSecs
+        return state.copy(
+            config = state.config.with(lengths),
+            usualLengths = null,
+            phaseTargetSecs = if (idle && focusChanged) lengths.focusSecs else state.phaseTargetSecs,
+        )
+    }
+
+    private val TimerConfig.lengths get() = SessionLengths(focusDurationSecs, breakDurationSecs)
+
+    private fun TimerConfig.with(lengths: SessionLengths) =
+        copy(focusDurationSecs = lengths.focusSecs, breakDurationSecs = lengths.breakSecs)
 }

@@ -2,7 +2,9 @@ package com.studynexus.mobile.data.repos
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import com.studynexus.core.streak.StreakEngine
 import com.studynexus.core.streak.StreakPolicyMode
+import com.studynexus.core.streak.StreakPolicyRule
 import com.studynexus.mobile.data.StudyNexusDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +21,10 @@ data class StreakPolicyEntry(
     val minDailyMinutes: Int,
     val restWeekdays: Set<Int>,
     val createdAt: String,
-)
+) {
+    fun toRule(): StreakPolicyRule? = runCatching { LocalDate.parse(effectiveFrom) }.getOrNull()
+        ?.let { StreakPolicyRule(it, streakMode, minDailyMinutes, restWeekdays) }
+}
 
 data class AppSettings(
     val id: String = "",
@@ -93,38 +98,26 @@ class SettingsRepository(private val dbHelper: StudyNexusDatabase) {
         _settingsFlow.value = next
     }
 
+    private fun today(): LocalDate =
+        LocalDate.now(runCatching { ZoneId.of(_settingsFlow.value.timezone) }.getOrDefault(ZoneId.of("UTC")))
+
+    fun listStreakPolicyRules(): List<StreakPolicyRule> = listStreakPolicyHistory().mapNotNull { it.toRule() }
+
     /**
-     * Forward-only streak policy update: tightening applies today (and clears any pending
-     * future-dated loosened row); loosening applies tomorrow.
+     * Saves new streak rules. Stricter ones apply from today and replace any looser ones waiting
+     * for tomorrow. Looser ones apply from tomorrow, so they can't save a day already missed.
      */
-    fun updateStreakPolicy(mode: StreakPolicyMode, minDailyMinutes: Int, restWeekdaysJson: String = "[]") {
-        val current = _settingsFlow.value
-        val clampedMins = minDailyMinutes.coerceAtLeast(10)
-        val jsonRest = "[${restWeekdaysJson.trim().removePrefix("[").removeSuffix("]")}]"
-        val parsedRest = jsonRest.removePrefix("[").removeSuffix("]")
-            .split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+    fun updateStreakPolicy(mode: StreakPolicyMode, minDailyMinutes: Int, restWeekdays: Set<Int>) {
+        val today = today()
+        val current = StreakEngine.ruleForDate(today, listStreakPolicyRules())
+        val clampedMins = minDailyMinutes.coerceAtLeast(StreakEngine.MIN_DAILY_MINUTES_FLOOR)
+        val restDays = restWeekdays.filter { it in 0..6 }.sorted().take(mode.maxRestDays)
+        val restWeekdaysJson = restDays.joinToString(",", "[", "]")
 
-        fun strictnessRank(m: StreakPolicyMode): Int = when (m) {
-            StreakPolicyMode.FLEXIBLE -> 0
-            StreakPolicyMode.STANDARD -> 1
-            StreakPolicyMode.STRICT -> 2
-        }
-
-        val addedRestDay = (parsedRest - current.restWeekdays).isNotEmpty()
-        val removedRestDay = (current.restWeekdays - parsedRest).isNotEmpty()
-        val loosening = strictnessRank(mode) < strictnessRank(current.streakMode) ||
-            clampedMins < current.minDailyMinutes ||
-            addedRestDay
-        val tightening = !loosening && (
-            strictnessRank(mode) > strictnessRank(current.streakMode) ||
-                clampedMins > current.minDailyMinutes ||
-                removedRestDay
-            )
-        val zone = runCatching { ZoneId.of(current.timezone) }.getOrDefault(ZoneId.of("UTC"))
-        val today = LocalDate.now(zone)
-        val effectiveFrom = if (tightening || !loosening) today else today.plusDays(1)
-        val modeStr = mode.name.lowercase()
-        val now = Instant.now().toString()
+        val loosening = mode.strictness < current.mode.strictness ||
+            clampedMins < current.requiredMinutes ||
+            restDays.any { it !in current.restWeekdays }
+        val effectiveFrom = if (loosening) today.plusDays(1) else today
 
         val db = dbHelper.writableDatabase
         db.beginTransaction()
@@ -132,22 +125,30 @@ class SettingsRepository(private val dbHelper: StudyNexusDatabase) {
             if (!loosening) {
                 db.delete("streak_policy_history", "effective_from > ?", arrayOf(today.toString()))
             }
-            db.execSQL(
-                """
-                INSERT INTO streak_policy_history (id, effective_from, streak_mode, min_daily_minutes, rest_weekdays_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(effective_from) DO UPDATE SET
-                    streak_mode = excluded.streak_mode,
-                    min_daily_minutes = excluded.min_daily_minutes,
-                    rest_weekdays_json = excluded.rest_weekdays_json
-                """.trimIndent(),
-                arrayOf(UUID.randomUUID().toString(), effectiveFrom.toString(), modeStr, clampedMins, restWeekdaysJson, now),
-            )
+            val values = ContentValues().apply {
+                put("streak_mode", mode.name.lowercase())
+                put("min_daily_minutes", clampedMins)
+                put("rest_weekdays_json", restWeekdaysJson)
+            }
+            // Not "ON CONFLICT ... DO UPDATE", which Android 10 and older can't run.
+            val updated = db.update("streak_policy_history", values, "effective_from = ?", arrayOf(effectiveFrom.toString()))
+            if (updated == 0) {
+                values.put("id", UUID.randomUUID().toString())
+                values.put("effective_from", effectiveFrom.toString())
+                values.put("created_at", Instant.now().toString())
+                db.insertOrThrow("streak_policy_history", null, values)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        _settingsFlow.value = current.copy(streakMode = mode, minDailyMinutes = clampedMins, restWeekdays = parsedRest)
+        // Settings show the rules in force now, which looser ones are not yet.
+        val active = StreakEngine.ruleForDate(today, listStreakPolicyRules())
+        _settingsFlow.value = _settingsFlow.value.copy(
+            streakMode = active.mode,
+            minDailyMinutes = active.minDailyMinutes,
+            restWeekdays = active.restWeekdays,
+        )
     }
 
     fun listStreakPolicyHistory(): List<StreakPolicyEntry> {

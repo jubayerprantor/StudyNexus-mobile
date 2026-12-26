@@ -2,36 +2,33 @@ package com.studynexus.mobile.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-/**
- * Exact Warm Carbon (dark) & Warm Alabaster (light) tokens + 8 curated roadmap swatches
- * extracted 1:1 from `StudyNexus-main/ui/src/styles/app.css`.
- */
+/** The default dark and light colors of the desktop app. Change them there and here together. */
 object WarmCarbonColors {
     val TopbarBg = Color(0xFF060607)
     val CanvasBg = Color(0xFF161615)
-    val SidebarBg = Color(0xFF1F1F1D)
-    val SidebarActive = Color(0xFF2A2A27)
-    val Surface = Color(0xFF1C1C1A)
-    val SurfaceHover = Color(0xFF252522)
-    val SurfaceActive = Color(0xFF2A2A27)
+    val SidebarBg = Color(0xFF1C1C1B)
+    val SidebarActive = Color(0xFF30302C)
+    val Surface = Color(0xFF232321)
+    val SurfaceHover = Color(0xFF2B2B28)
+    val SurfaceActive = Color(0xFF30302C)
 
-    val BorderSubtle = Color(0xFF282825)
-    val Border = Color(0xFF282825)
-    val BorderStrong = Color(0xFF383834)
-    val BorderDashed = Color(0xFF454540)
-    val ChkBorder = Color(0xFF60605A)
+    val BorderSubtle = Color(0xFF33332F)
+    val Border = Color(0xFF33332F)
+    val BorderStrong = Color(0xFF474741)
+    val BorderDashed = Color(0xFF55554E)
+    val ChkBorder = Color(0xFF7A7A71)
 
     val TextPrimary = Color(0xFFECEAE4)
-    val TextSecondary = Color(0xFFB5B2A8)
-    val TextMuted = Color(0xFF85827A)
+    val TextSecondary = Color(0xFFBBB8AE)
+    val TextMuted = Color(0xFF9E9B91)
 
     val Accent = Color(0xFFDF7443)
     val AccentHover = Color(0xFFEA8556)
     val AccentText = Color(0xFF161615)
     val AccentSoft = Color(0x26DF7443) // rgba(223, 116, 67, 0.15)
 
-    val Danger = Color(0xFFD9534F)
-    val DangerSoft = Color(0x24D9534F) // rgba(217, 83, 79, 0.14)
+    val Danger = Color(0xFFE5645F)
+    val DangerSoft = Color(0x24E5645F) // rgba(229, 100, 95, 0.14)
     val Amber = Color(0xFFE59A3E)
     val AmberSoft = Color(0x24E59A3E) // rgba(229, 154, 62, 0.14)
     val Overlay = Color(0xAD060607) // rgba(6, 6, 7, 0.68)
@@ -54,15 +51,15 @@ object WarmAlabasterColors {
 
     val TextPrimary = Color(0xFF181817)
     val TextSecondary = Color(0xFF4A4945)
-    val TextMuted = Color(0xFF73716A)
+    val TextMuted = Color(0xFF5F5D57)
 
     val Accent = Color(0xFFC84B31)
     val AccentHover = Color(0xFFB23F27)
     val AccentText = Color(0xFFF4F2ED)
     val AccentSoft = Color(0x1FC84B31) // rgba(200, 75, 49, 0.12)
 
-    val Danger = Color(0xFFC0392B)
-    val DangerSoft = Color(0x1AC0392B) // rgba(192, 57, 43, 0.10)
+    val Danger = Color(0xFFB03024)
+    val DangerSoft = Color(0x1AB03024) // rgba(176, 48, 36, 0.10)
     val Amber = Color(0xFF9A5B13)
     val AmberSoft = Color(0x1F9A5B13) // rgba(154, 91, 19, 0.12)
     val Overlay = Color(0x59141413) // rgba(20, 20, 19, 0.35)

@@ -1,18 +1,18 @@
 # StudyNexus Mobile
 
-An offline-first, local-first Android companion for **[StudyNexus](https://www.studynexus.app/)** built with **Kotlin**, **Jetpack Compose**, and **SQLite** (WAL mode). Designed around a matte Swiss-hairline aesthetic (**Warm Carbon** dark mode and **Warm Alabaster** light mode), StudyNexus Mobile shares the exact `studynexus-desktop-1.0` backup schema, `.sntheme` packs, and Google Drive `drive.appdata` snapshot sync with [StudyNexus Desktop](https://github.com/jubayerprantor/StudyNexus).
+The Android companion to **[StudyNexus](https://www.studynexus.app/)**: a focus timer, roadmaps, a timetable and study statistics in one calm app. It works offline and needs no account. It opens the same backups and themes as [StudyNexus Desktop](https://github.com/jubayerprantor/StudyNexus).
 
 ---
 
-## Key Features
+## What it does
 
-- **Today & Focus Timer:** Focus, Pomodoro, and Continuous stopwatch modes (`HH:MM:SS` at `1h+`) with a foreground service notification (`Chronometer`), phase-end chimes & vibration, **Fullscreen Sanctuary** (landscape desk-clock mode), **Deep Focus** (Do Not Disturb + Usage Access / Overlay app-blocker), inline clock/break editing, `Discard` vs. `Stop & Log` reset safeguard, crash-recovery checkpoints, `Xm left for streak` / `Streak safe` progress, RTL/BiDi-safe daily quotes, and `TODAY'S PLAN` (merged `.ics` classes with past-item strikethrough + `Past` badges + smart-formatted one-off tasks + `GOALS` with `0m` quick-log).
-- **Roadmaps & Study Sheet:** Milestone (`MILESTONE N`) and topic tracking, **Pin to Top**, Markdown table import (`Start Day` + auto-calculated `Target Days`) with a copyable AI prompt template, per-topic notes & resource links with syntax-highlighted code blocks and offline **KaTeX math** (`$inline$` / `$$block$$`), and `.md` Study Sheet / Table exports.
-- **Timetable & `.ics` Sync:** Weekly `5d`/`7d` schedule view, repeating routines and `Single Date` one-off items, smart time auto-formatting (`12h`/`24h`), Class/`.ics` pre-reminders & timed task notifications, bulk selection delete with 5-second **Undo**, and local/remote `.ics` feed subscriptions (`RRULE` recurrence expansion + 60-minute background auto-refresh).
-- **Analytics & Logs:** Focus rhythm heatmaps (`1M`/`3M`/`6M`/`1Y`), 24h Peak Hours and Mon–Sun Weekday patterns, roadmap progress, quick date-range presets (`Today`/`7d`/`30d`/`All`) + `DatePickerDialog`, inline session editing, bulk delete, CSV/Markdown export, and 5-second delayed-delete **Undo**.
-- **Themes & Sync:** Built-in **Warm Carbon** & **Warm Alabaster** themes with separate Dark/Light active slots, custom `.sntheme` import/starter-template export, local folder backups, and **Google Drive (`drive.appdata`)** snapshot sync (`sn-backup-YYYYMMDD-HHmmss-android.json.gz`, `7 + 7` per-platform rotation, `WorkManager` + `ON_STOP` background auto-upload) with Snapshot History, pre-restore diff preview, and local safety rollback.
+- **Today:** a Focus, Pomodoro or Continuous timer, next to today's classes and tasks.
+- **Roadmaps:** topics and milestones with notes, math, links and progress.
+- **Timetable:** routines that repeat, single dates and `.ics` calendars, with reminders.
+- **Analytics and logs:** when you study, how much, and whether you are on pace.
+- **Backups:** files, a folder on your phone, or your own Google Drive.
 
-See **[docs/SYNC_AND_PRIVACY.md](docs/SYNC_AND_PRIVACY.md)** for details on cross-device sync and safeguards.
+More: [Features](FEATURES.md) · [Sync and privacy](docs/SYNC_AND_PRIVACY.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Accessibility](ACCESSIBILITY.md)
 
 ---
 
@@ -20,7 +20,7 @@ See **[docs/SYNC_AND_PRIVACY.md](docs/SYNC_AND_PRIVACY.md)** for details on cros
 
 1. Open the **[Releases](https://github.com/jubayerprantor/StudyNexus-mobile/releases)** page and download `StudyNexus-Mobile-v*.apk`.
 2. Tap the `.apk` file on your Android phone and allow installing from your browser/files app if prompted.
-3. All study data stays 100% local on your device.
+3. Your study data stays on your phone unless you save a backup somewhere else.
 
 ## Why is there no iOS version?
 
@@ -42,6 +42,9 @@ See **[docs/SYNC_AND_PRIVACY.md](docs/SYNC_AND_PRIVACY.md)** for details on cros
 # Run core domain & golden tests + Android unit tests
 .\gradlew.bat :core:test :app:testDebugUnitTest --no-daemon
 
+# Optional: save a picture of every screen, without a phone
+.\gradlew.bat :app:testDebugUnitTest --tests "*ScreensTest" "-Ppictures=build/pictures"
+
 # Compile debug Kotlin & install on a connected device
 .\gradlew.bat :app:compileDebugKotlin :app:installDebug --no-daemon
 ```
@@ -58,7 +61,7 @@ If unset, the app runs normally with Local Folder Backup and JSON Export/Import 
 
 ## GitHub Actions `.apk` Releases & Signing
 
-Pushing a version tag matching `v*` (e.g., `v0.1.0-beta.2`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
+Pushing a version tag matching `v*` (e.g., `v0.1.0-beta.3`) or running **Android APK Release** via `workflow_dispatch` automatically sets `APP_VERSION_NAME` from the tag, builds `StudyNexus-Mobile-<tag>.apk` on `ubuntu-latest`, and attaches it to a **Draft GitHub Release** ([.github/workflows/android-release.yml](.github/workflows/android-release.yml)).
 
 Optional repository secrets in GitHub **Settings → Secrets and variables → Actions**:
 - `ANDROID_KEYSTORE_BASE64`: Base64-encoded `.jks` / `.keystore` file.
@@ -75,3 +78,4 @@ Optional repository secrets in GitHub **Settings → Secrets and variables → A
 - **Discord:** [Join Discord](https://discord.gg/7aNbtjsSSM)
 - **Desktop Repository:** [github.com/jubayerprantor/StudyNexus](https://github.com/jubayerprantor/StudyNexus)
 - **License:** [GNU General Public License v3.0 (GPL-3.0)](LICENSE)
+- **Fonts:** Inter and JetBrains Mono, under the SIL Open Font License ([licenses](app/src/main/assets/licenses))

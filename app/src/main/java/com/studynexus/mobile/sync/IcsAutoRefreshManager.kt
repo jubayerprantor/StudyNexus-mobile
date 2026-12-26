@@ -8,7 +8,6 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.studynexus.core.calendar.IcsEngine
 import com.studynexus.mobile.data.AppLogger
 import com.studynexus.mobile.data.StudyNexusAppContainer
 import com.studynexus.mobile.timer.StudyReminderScheduler
@@ -68,7 +67,6 @@ object IcsAutoRefreshManager {
             val url = src.icalUrl ?: return@forEach
             runCatching {
                 val raw = SafeIcsFetcher.fetch(url)
-                IcsEngine.parseIcs(raw)
                 container.timetableRepo.updateSourceIcs(src.id, raw)
                 updatedCount++
             }.onFailure { err ->

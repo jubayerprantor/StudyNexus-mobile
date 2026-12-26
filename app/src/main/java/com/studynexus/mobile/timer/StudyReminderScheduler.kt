@@ -17,6 +17,7 @@ import com.studynexus.mobile.MainActivity
 import com.studynexus.mobile.data.StudyNexusAppContainer
 import com.studynexus.mobile.data.repos.OneOffTaskRow
 import com.studynexus.mobile.data.repos.ScheduleItemRow
+import com.studynexus.mobile.ui.components.TimeFormatter
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -32,6 +33,7 @@ data class ScheduledReminder(
 
 object StudyReminderScheduler {
     private const val CHANNEL_ID = "studynexus_schedule_reminders"
+    private const val REFRESH_REQUEST_CODE = 4501
     internal const val EXTRA_DEDUP_KEY = "dedup_key"
     internal const val EXTRA_TITLE = "title"
     internal const val EXTRA_BODY = "body"
@@ -47,6 +49,7 @@ object StudyReminderScheduler {
         icsOccurrences: List<IcsOccurrence>,
         tasks: List<OneOffTaskRow>,
         firedKeys: Set<String>,
+        timeFormat: String = "24h",
     ): List<ScheduledReminder> {
         val out = mutableListOf<ScheduledReminder>()
         val todayStr = today.toString()
@@ -55,16 +58,16 @@ object StudyReminderScheduler {
             schedules.forEach { item ->
                 if (!item.completedToday && (item.kind == "class" || item.kind == "event")) {
                     val start = runCatching { LocalTime.parse(item.startTime) }.getOrNull() ?: return@forEach
-                    val triggerTime = start.minusMinutes(classPreMinutes.toLong())
-                    if (triggerTime.isAfter(start)) return@forEach // wrapped past midnight
-                    val triggerMs = ZonedDateTime.of(today, triggerTime, zone).toInstant().toEpochMilli()
-                    val key = "$todayStr|${item.id}|${item.kind}|$triggerTime"
+                    // A class just after midnight is reminded the evening before.
+                    val trigger = ZonedDateTime.of(today, start, zone).minusMinutes(classPreMinutes.toLong())
+                    val triggerMs = trigger.toInstant().toEpochMilli()
+                    val key = "$todayStr|${item.id}|${item.kind}|${trigger.toLocalTime()}"
                     if (triggerMs > nowMs && key !in firedKeys) {
                         out.add(
                             ScheduledReminder(
                                 dedupKey = key,
                                 title = "Upcoming ${item.kind}: ${item.title}",
-                                body = "Starts in ${classPreMinutes}m (${item.startTime})",
+                                body = "Starts in ${classPreMinutes}m (${TimeFormatter.formatTime(item.startTime, timeFormat)})",
                                 triggerAtMs = triggerMs,
                                 requestCode = key.hashCode(),
                             ),
@@ -74,18 +77,18 @@ object StudyReminderScheduler {
             }
 
             icsOccurrences.forEach { occ ->
-                if (!occ.isAllDay) {
+                // An event over several days is reminded once, on the day it starts.
+                if (!occ.isAllDay && !occ.isContinuation) {
                     val start = runCatching { LocalTime.parse(occ.startTime) }.getOrNull() ?: return@forEach
-                    val triggerTime = start.minusMinutes(classPreMinutes.toLong())
-                    if (triggerTime.isAfter(start)) return@forEach
-                    val triggerMs = ZonedDateTime.of(today, triggerTime, zone).toInstant().toEpochMilli()
-                    val key = "$todayStr|ics:${occ.uid}:${occ.startTime}|ics|$triggerTime"
+                    val trigger = ZonedDateTime.of(today, start, zone).minusMinutes(classPreMinutes.toLong())
+                    val triggerMs = trigger.toInstant().toEpochMilli()
+                    val key = "$todayStr|ics:${occ.uid}:${occ.startTime}|ics|${trigger.toLocalTime()}"
                     if (triggerMs > nowMs && key !in firedKeys) {
                         out.add(
                             ScheduledReminder(
                                 dedupKey = key,
                                 title = "Upcoming class: ${occ.title}",
-                                body = "Starts in ${classPreMinutes}m (${occ.startTime})",
+                                body = "Starts in ${classPreMinutes}m (${TimeFormatter.formatTime(occ.startTime, timeFormat)})",
                                 triggerAtMs = triggerMs,
                                 requestCode = key.hashCode(),
                             ),
@@ -96,6 +99,24 @@ object StudyReminderScheduler {
         }
 
         if (taskRemindersEnabled) {
+            schedules.forEach { item ->
+                if (!item.completedToday && item.kind != "class" && item.kind != "event") {
+                    val start = runCatching { LocalTime.parse(item.startTime) }.getOrNull() ?: return@forEach
+                    val triggerMs = ZonedDateTime.of(today, start, zone).toInstant().toEpochMilli()
+                    val key = "$todayStr|${item.id}|${item.kind}|$start"
+                    if (triggerMs > nowMs && key !in firedKeys) {
+                        out.add(
+                            ScheduledReminder(
+                                dedupKey = key,
+                                title = item.title,
+                                body = "Starts now (${TimeFormatter.formatTime(item.startTime, timeFormat)})",
+                                triggerAtMs = triggerMs,
+                                requestCode = key.hashCode(),
+                            ),
+                        )
+                    }
+                }
+            }
             tasks.forEach { task ->
                 val tm = task.time
                 if (task.completedAt == null && task.date == todayStr && !tm.isNullOrBlank()) {
@@ -107,7 +128,7 @@ object StudyReminderScheduler {
                             ScheduledReminder(
                                 dedupKey = key,
                                 title = "Task reminder: ${task.title}",
-                                body = "Scheduled for ${task.time}",
+                                body = "Scheduled for ${TimeFormatter.formatTime(tm, timeFormat)}",
                                 triggerAtMs = triggerMs,
                                 requestCode = key.hashCode(),
                             ),
@@ -128,6 +149,8 @@ object StudyReminderScheduler {
         }
     }
 
+    /** Arms the reminders of today and tomorrow, and a refresh after midnight that keeps this going. */
+    @Synchronized
     fun rescheduleAll(context: Context) {
         val appContext = context.applicationContext
         val am = appContext.getSystemService(AlarmManager::class.java) ?: return
@@ -152,31 +175,39 @@ object StudyReminderScheduler {
         val prefs = localPrefs.flow.value
         if ((prefs.classReminderMins <= 0 && !prefs.taskRemindersEnabled) || !hasNotificationPermission(appContext)) {
             localPrefs.setScheduledReminderReqs(emptySet())
+            am.cancel(refreshIntent(appContext))
             return
         }
 
         val settings = container.settingsRepo.settingsFlow.value
         val zone = runCatching { ZoneId.of(settings.timezone) }.getOrDefault(ZoneId.systemDefault())
         val today = LocalDate.now(zone)
-        val todayStr = today.toString()
-
-        val schedules = container.todayRepo.listScheduleForDate(today)
-        val ics = container.timetableRepo.expandActiveIcsOccurrences(today, today, settings.timezone)
-        val tasks = container.todayRepo.listOneOffTasks(todayStr)
-        val plan = buildDueReminderPlan(
-            today = today,
-            zone = zone,
-            nowMs = System.currentTimeMillis(),
-            classPreMinutes = prefs.classReminderMins,
-            taskRemindersEnabled = prefs.taskRemindersEnabled,
-            schedules = schedules,
-            icsOccurrences = ics,
-            tasks = tasks,
-            firedKeys = localPrefs.getFiredReminderKeys(),
+        val ics = container.timetableRepo.expandActiveIcsOccurrences(today, today.plusDays(1), settings.timezone)
+        val firedKeys = localPrefs.getFiredReminderKeys()
+        val nowMs = System.currentTimeMillis()
+        val plan = listOf(today, today.plusDays(1)).flatMap { day ->
+            buildDueReminderPlan(
+                today = day,
+                zone = zone,
+                nowMs = nowMs,
+                classPreMinutes = prefs.classReminderMins,
+                taskRemindersEnabled = prefs.taskRemindersEnabled,
+                schedules = container.todayRepo.listScheduleForDate(day),
+                icsOccurrences = ics.filter { it.localDate == day },
+                tasks = container.todayRepo.listOneOffTasks(day.toString()),
+                firedKeys = firedKeys,
+                timeFormat = settings.timeFormat,
+            ).map { day to it }
+        }
+        // Tomorrow is already armed, so this one may run late.
+        am.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            today.plusDays(1).atTime(0, 5).atZone(zone).toInstant().toEpochMilli(),
+            refreshIntent(appContext),
         )
 
         val armedCodes = mutableSetOf<String>()
-        plan.forEach { rem ->
+        plan.forEach { (day, rem) ->
             val pi = PendingIntent.getBroadcast(
                 appContext,
                 rem.requestCode,
@@ -184,7 +215,7 @@ object StudyReminderScheduler {
                     putExtra(EXTRA_DEDUP_KEY, rem.dedupKey)
                     putExtra(EXTRA_TITLE, rem.title)
                     putExtra(EXTRA_BODY, rem.body)
-                    putExtra(EXTRA_TODAY, todayStr)
+                    putExtra(EXTRA_TODAY, day.toString())
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -199,6 +230,13 @@ object StudyReminderScheduler {
         }
         localPrefs.setScheduledReminderReqs(armedCodes)
     }
+
+    private fun refreshIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        REFRESH_REQUEST_CODE,
+        Intent(context, ReminderRefreshReceiver::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     internal fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -245,6 +283,20 @@ class StudyReminderReceiver : BroadcastReceiver() {
         nm?.notify(key.hashCode(), notif)
 
         StudyReminderScheduler.rescheduleAll(context)
+    }
+}
+
+/** Runs after midnight so that reminders keep coming when the app is not opened for days. */
+class ReminderRefreshReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val pending = goAsync()
+        Thread {
+            try {
+                StudyReminderScheduler.rescheduleAll(context)
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 }
 

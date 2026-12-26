@@ -1,9 +1,21 @@
 package com.studynexus.mobile.ui.screens
 
+import com.studynexus.mobile.ui.theme.JetBrainsMono
+import com.studynexus.mobile.ui.components.Section
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.studynexus.mobile.ui.components.Message
+import androidx.compose.runtime.collectAsState
+import com.studynexus.mobile.data.repos.SessionRepository
+import com.studynexus.mobile.data.repos.NextUpGoalRow
+import com.studynexus.core.timer.TimerPhase
+import com.studynexus.mobile.ui.components.rememberTickedTopics
+import com.studynexus.mobile.ui.components.CheckBoxButton
+import com.studynexus.mobile.ui.components.AddTime
+import com.studynexus.mobile.ui.components.LocalMessages
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,8 +39,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -76,7 +86,7 @@ import com.studynexus.mobile.data.repos.TopicRow
 import com.studynexus.mobile.timer.TimerController
 import com.studynexus.mobile.ui.components.ActionMenuSheet
 import com.studynexus.mobile.ui.components.CompactLedgerRow
-import com.studynexus.mobile.ui.components.SectionEyebrow
+import com.studynexus.mobile.ui.components.SectionHeading
 import com.studynexus.mobile.ui.components.SheetAction
 import com.studynexus.mobile.ui.components.StudyNexusInput
 import com.studynexus.mobile.ui.components.StudyNexusOptionChip
@@ -87,7 +97,6 @@ import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
 import com.studynexus.mobile.ui.theme.tabularNums
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -128,18 +137,18 @@ private fun SimpleMarkdownText(text: String, modifier: Modifier = Modifier) {
                 }
                 Surface(
                     color = tokens.canvasBg,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (lang.isNotEmpty()) {
-                            Text(lang.uppercase(), fontSize = 9.sp, color = tokens.textMuted, fontFamily = FontFamily.Monospace)
+                            Text(lang.uppercase(), fontSize = 12.sp, color = tokens.textMuted, fontFamily = JetBrainsMono)
                         }
                         Text(
                             text = highlighted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontFamily = JetBrainsMono,
                             lineHeight = 16.sp,
                         )
                     }
@@ -173,21 +182,21 @@ private fun SimpleMarkdownText(text: String, modifier: Modifier = Modifier) {
             } else {
                 when {
                     line.isBlank() -> Spacer(modifier = Modifier.height(4.dp))
-                    line.startsWith("### ") -> Text(line.removePrefix("### "), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+                    line.startsWith("### ") -> Text(line.removePrefix("### "), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
                     line.startsWith("## ") -> Text(line.removePrefix("## "), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                    line.startsWith("# ") -> Text(line.removePrefix("# "), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
+                    line.startsWith("# ") -> Text(line.removePrefix("# "), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
                     line.startsWith("> ") -> Text(line.removePrefix("> "), fontSize = 12.sp, color = tokens.textMuted, modifier = Modifier.padding(start = 8.dp))
-                    line.startsWith("- [x] ") || line.startsWith("- [X] ") -> Text("☑ ${line.drop(6)}", fontSize = 12.sp, color = tokens.accent)
-                    line.startsWith("- [ ] ") -> Text("☐ ${line.drop(6)}", fontSize = 12.sp, color = tokens.textSecondary)
-                    line.startsWith("- ") || line.startsWith("* ") -> Text("• ${line.drop(2)}", fontSize = 12.sp, color = tokens.textSecondary)
+                    line.startsWith("- [x] ") || line.startsWith("- [X] ") -> Text("☑ ${line.drop(6)}", fontSize = 13.sp, color = tokens.accent)
+                    line.startsWith("- [ ] ") -> Text("☐ ${line.drop(6)}", fontSize = 13.sp, color = tokens.textSecondary)
+                    line.startsWith("- ") || line.startsWith("* ") -> Text("• ${line.drop(2)}", fontSize = 13.sp, color = tokens.textSecondary)
                     else -> {
                         val inlineMatches = INLINE_MATH_REGEX.findAll(line).toList()
                         if (inlineMatches.isEmpty()) {
                             Text(
                                 text = line.replace("**", "").replace("`", ""),
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = tokens.textSecondary,
-                                fontFamily = if (line.startsWith("    ")) FontFamily.Monospace else FontFamily.Default,
+                                fontFamily = if (line.startsWith("    ")) JetBrainsMono else FontFamily.Default,
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -195,7 +204,7 @@ private fun SimpleMarkdownText(text: String, modifier: Modifier = Modifier) {
                                 inlineMatches.forEach { m ->
                                     val before = line.substring(cursor, m.range.first).replace("**", "").replace("`", "")
                                     if (before.isNotBlank()) {
-                                        Text(before.trim(), fontSize = 12.sp, color = tokens.textSecondary)
+                                        Text(before.trim(), fontSize = 13.sp, color = tokens.textSecondary)
                                     }
                                     val expr = m.groupValues[1].trim()
                                     if (expr.isNotEmpty()) {
@@ -208,7 +217,7 @@ private fun SimpleMarkdownText(text: String, modifier: Modifier = Modifier) {
                                 }
                                 val after = line.substring(cursor).replace("**", "").replace("`", "")
                                 if (after.isNotBlank()) {
-                                    Text(after.trim(), fontSize = 12.sp, color = tokens.textSecondary)
+                                    Text(after.trim(), fontSize = 13.sp, color = tokens.textSecondary)
                                 }
                             }
                         }
@@ -312,8 +321,8 @@ private enum class RoadmapsTab(val label: String) {
 
 private enum class DetailSubTab(val label: String) {
     LIST("List"),
-    NOTES("Notes & Resources"),
-    STUDY_SHEET("Study Sheet"),
+    NOTES("Notes and links"),
+    STUDY_SHEET("Study sheet"),
 }
 
 @Composable
@@ -322,15 +331,26 @@ fun RoadmapsScreen(
     sessionVersion: Long,
     roadmapRepo: RoadmapRepository,
     timerController: TimerController,
+    sessionRepo: SessionRepository,
+    timezone: String,
     onNavigateToToday: () -> Unit,
+    roadmapToOpen: String? = null,
+    onRoadmapOpened: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val tokens = LocalStudyNexusTokens.current
+    val messages = LocalMessages.current
     var topTab by rememberSaveable { mutableStateOf(RoadmapsTab.ACTIVE) }
     var selectedRoadmapId by rememberSaveable { mutableStateOf<String?>(null) }
     var detailTab by rememberSaveable { mutableStateOf(DetailSubTab.LIST) }
+    LaunchedEffect(roadmapToOpen) {
+        if (roadmapToOpen != null) {
+            selectedRoadmapId = roadmapToOpen
+            onRoadmapOpened()
+        }
+    }
 
     var activeRoadmaps by remember { mutableStateOf<List<RoadmapSummaryRow>>(emptyList()) }
     var archivedRoadmaps by remember { mutableStateOf<List<RoadmapSummaryRow>>(emptyList()) }
@@ -387,6 +407,31 @@ fun RoadmapsScreen(
         }
     }
 
+    // Kept while Android's file picker is open, which may close this screen.
+    var exportsProgress by rememberSaveable { mutableStateOf(false) }
+    var exportedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val id = exportedId
+        if (uri == null || id == null) return@rememberLauncherForActivityResult
+        messages.scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val roadmap = (roadmapRepo.listRoadmaps(archived = false) + roadmapRepo.listRoadmaps(archived = true)).first { it.id == id }
+                    val markdown = roadmapRepo.exportMarkdown(roadmap, exportsProgress)
+                    val file = context.contentResolver.openOutputStream(uri, "wt") ?: error("The file can't be opened.")
+                    file.use { it.write(markdown.toByteArray()) }
+                    roadmap.name
+                }
+            }.onSuccess { messages.show(Message("Exported \"$it\".")) }
+                .onFailure { messages.showError(it, "Couldn't export the roadmap.") }
+        }
+    }
+    fun export(roadmap: RoadmapSummaryRow, withProgress: Boolean) {
+        exportedId = roadmap.id
+        exportsProgress = withProgress
+        exportLauncher.launch("${fileSlug(roadmap.name)}.md")
+    }
+
     BackHandler(enabled = selectedRoadmap != null) {
         selectedRoadmapId = null
     }
@@ -395,23 +440,8 @@ fun RoadmapsScreen(
         val rm = selectedRoadmap
         var scratchpad by rememberSaveable(rm.id) { mutableStateOf(rm.scratchpad ?: "") }
         var scratchpadPreview by remember { mutableStateOf(false) }
-        val resourceDeleteCtrl = remember(rm.id) {
-            com.studynexus.mobile.ui.components.DelayedDeleteController<ResourceRow>(
-                idOf = { it.id },
-                onCommitDelete = { res -> scope.launch { roadmapRepo.io { deleteResource(res.id) } } },
-            )
-        }
-        DisposableEffect(rm.id) {
-            onDispose { resourceDeleteCtrl.flush() }
-        }
-        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner, rm.id) {
-            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) resourceDeleteCtrl.flush()
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-        }
+        val timerState by timerController.timerState.collectAsState()
+        val tickedTopics = rememberTickedTopics(roadmapRepo, sessionRepo, timezone, key = rm.id)
 
         val detailPagerState = rememberPagerState(initialPage = detailTab.ordinal) { DetailSubTab.entries.size }
         LaunchedEffect(detailTab) {
@@ -452,7 +482,7 @@ fun RoadmapsScreen(
                         )
                         Text(
                             text = "${rm.targetDays}d target • ${rm.defaultTimerStyle}" + if (rm.isPinned) " • Pinned" else "",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = tokens.textMuted,
                             style = MaterialTheme.typography.bodySmall.tabularNums(),
                         )
@@ -466,7 +496,7 @@ fun RoadmapsScreen(
                         label = "${rm.status.replaceFirstChar { it.uppercase() }} ▾",
                         selected = true,
                         onClick = { showStatusMenu = true },
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         horizontalPadding = 10.dp,
                         verticalPadding = 5.dp,
                     )
@@ -500,24 +530,24 @@ fun RoadmapsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SectionEyebrow("MILESTONES (${milestones.size})")
+                        SectionHeading("Milestones (${milestones.size})")
                         OutlinedButton(
                             onClick = { showAddMilestone = true },
                             border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                         ) {
-                            Text("+ Add Milestone", color = tokens.accent, fontSize = 12.sp)
+                            Text("+ Add a milestone", color = tokens.accent, fontSize = 13.sp)
                         }
                     }
 
                     if (milestones.isEmpty()) {
-                        Text("No milestones yet. Tap '+ Add Milestone' to set up your roadmap.", color = tokens.textMuted, fontSize = 12.sp)
+                        Text("No milestones yet.", color = tokens.textMuted, fontSize = 12.sp)
                     } else {
                         milestones.forEach { ms ->
                             val msTopics = topics.filter { it.milestoneId == ms.id }
                             Surface(
                                 color = tokens.surface,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -535,15 +565,15 @@ fun RoadmapsScreen(
                                                 fontSize = 14.sp,
                                             )
                                             Text(
-                                                text = "${ms.status.uppercase()} • ${ms.durationDays}d" + (ms.objective?.let { " • $it" } ?: ""),
-                                                fontSize = 11.sp,
+                                                text = "${ms.status.replaceFirstChar { it.uppercase() }} • ${ms.durationDays}d" + (ms.objective?.let { " • $it" } ?: ""),
+                                                fontSize = 12.sp,
                                                 color = tokens.textMuted,
                                                 style = MaterialTheme.typography.bodySmall.tabularNums(),
                                             )
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             TextButton(onClick = { addingTopicMsId = ms.id }) {
-                                                Text("+ Topic", color = tokens.accent, fontSize = 12.sp)
+                                                Text("+ Topic", color = tokens.accent, fontSize = 13.sp)
                                             }
                                             IconButton(onClick = { actionMilestone = ms }, modifier = Modifier.size(28.dp)) {
                                                 Icon(Icons.Outlined.MoreHoriz, contentDescription = "Milestone options", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
@@ -552,31 +582,36 @@ fun RoadmapsScreen(
                                     }
 
                                     if (msTopics.isEmpty()) {
-                                        Text("No topics in Milestone ${ms.dayNumber}.", fontSize = 12.sp, color = tokens.textMuted)
+                                        Text("No topics yet.", fontSize = 12.sp, color = tokens.textMuted)
                                     } else {
                                         HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
                                         msTopics.forEach { topic ->
                                             val timeBadge = if (topic.loggedMinutes > 0) StatsEngine.formatDuration(topic.loggedMinutes.toLong()) else null
                                             val noteFlag = if (!topic.notesMarkdown.isNullOrBlank()) "Notes" else null
+                                            val offer = tickedTopics.byRoadmap[rm.id]?.takeIf { it.row.topicId == topic.id }
                                             CompactLedgerRow(
                                                 title = topic.title,
                                                 subtitle = noteFlag,
                                                 trailingMetric = timeBadge,
                                                 onClick = { notesTopic = topic },
                                                 onMoreClick = { actionTopic = topic },
+                                                details = offer?.let { entry ->
+                                                    {
+                                                        val canAdd = timerState.phase == TimerPhase.IDLE && timerController.canAddTime(topic.id)
+                                                        AddTime(entry, canAdd, tickedTopics) {
+                                                            if (noteFlag != null) Text(noteFlag, fontSize = 12.sp, color = tokens.textMuted)
+                                                        }
+                                                    }
+                                                },
                                                 leading = {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(
-                                                            imageVector = if (topic.done) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                                                            contentDescription = null,
-                                                            tint = if (topic.done) tokens.accent else tokens.chkBorder,
-                                                            modifier = Modifier
-                                                                .size(18.dp)
-                                                                .clickable {
-                                                                    scope.launch { roadmapRepo.io { toggleTopicDone(topic.id, !topic.done) } }
-                                                                },
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        CheckBoxButton(topic.done, topic.title) { done ->
+                                                            tickedTopics.toggle(
+                                                                NextUpGoalRow(topic.id, topic.title, rm.id, rm.name, rm.color, ms.dayNumber, ms.title),
+                                                                done,
+                                                                timerController.canAddTime(topic.id),
+                                                            )
+                                                        }
                                                         IconButton(
                                                             onClick = {
                                                                 timerController.focusTopic(
@@ -626,7 +661,7 @@ fun RoadmapsScreen(
                     if (scratchpadPreview) {
                         Surface(
                             color = tokens.surface,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -648,7 +683,7 @@ fun RoadmapsScreen(
                         StudyNexusInput(
                             value = scratchpad,
                             onValueChange = { scratchpad = it },
-                            label = "Roadmap Scratchpad (Markdown)",
+                            label = "Notes (Markdown)",
                             singleLine = false,
                             minLines = 6,
                             modifier = Modifier.fillMaxWidth(),
@@ -659,12 +694,12 @@ fun RoadmapsScreen(
                             scope.launch { roadmapRepo.io { saveScratchpad(rm.id, scratchpad) } }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                     ) {
-                        Text("Save Scratchpad")
+                        Text("Save notes")
                     }
 
-                    SectionEyebrow("ROADMAP RESOURCES")
+                    SectionHeading("Links and files")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyNexusInput(value = resTitle, onValueChange = { resTitle = it }, label = "Title", modifier = Modifier.weight(1f))
                         StudyNexusInput(value = resUrl, onValueChange = { resUrl = it }, label = "URL", modifier = Modifier.weight(1f))
@@ -675,7 +710,7 @@ fun RoadmapsScreen(
                                 label = t,
                                 selected = resType == t,
                                 onClick = { resType = t },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 horizontalPadding = 10.dp,
                                 verticalPadding = 5.dp,
                             )
@@ -698,28 +733,18 @@ fun RoadmapsScreen(
                             }
                         },
                         border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                     ) {
-                        Text("+ Add Resource", color = tokens.textPrimary)
+                        Text("+ Add a link", color = tokens.textPrimary)
                     }
                     resError?.let { err ->
-                        Text(err, color = tokens.danger, fontSize = 11.sp)
+                        Text(err, color = tokens.danger, fontSize = 12.sp)
                     }
-                    resourceDeleteCtrl.pending?.let { deleted ->
-                        com.studynexus.mobile.ui.components.UndoBanner(
-                            message = "Deleted '${deleted.title}'",
-                            undoKey = deleted.id,
-                            onUndo = { resourceDeleteCtrl.undo() },
-                            onExpire = { resourceDeleteCtrl.flush() },
-                        )
-                    }
-                    val visibleResources = remember(resources, resourceDeleteCtrl.pending) {
-                        resourceDeleteCtrl.visibleItems(resources)
-                    }
+                    val visibleResources = resources.filter { "resource:${it.id}" !in messages.hiddenKeys }
                     visibleResources.forEach { res ->
                         CompactLedgerRow(
                             title = res.title,
-                            subtitle = "${res.type.uppercase()} • ${res.url}",
+                            subtitle = "${res.type.replaceFirstChar { it.uppercase() }} • ${res.url}",
                             onClick = {
                                 com.studynexus.mobile.data.repos.normalizeSafeHttpUrl(res.url)?.let { safe ->
                                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe))) }
@@ -744,41 +769,17 @@ fun RoadmapsScreen(
                                     type = "text/markdown"
                                     putExtra(Intent.EXTRA_TEXT, compiled)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Export Study Sheet (.md)"))
+                                context.startActivity(Intent.createChooser(share, "Share study sheet"))
                             },
                             border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                         ) {
-                            Text("Export Study Sheet (.md)", color = tokens.textPrimary, fontSize = 12.sp)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val tableMd = buildString {
-                                    appendLine("| Day | Milestone | Objective | Topics | Duration |")
-                                    appendLine("| --- | --- | --- | --- | --- |")
-                                    milestones.forEach { ms ->
-                                        val msTopics = topics.filter { it.milestoneId == ms.id }
-                                            .joinToString("; ") { if (it.done) "[x] ${it.title}" else it.title }
-                                        val obj = (ms.objective ?: "").replace("|", "\\|").replace("\n", " ")
-                                        val title = ms.title.replace("|", "\\|").replace("\n", " ")
-                                        appendLine("| ${ms.dayNumber} | $title | $obj | $msTopics | ${ms.durationDays} |")
-                                    }
-                                }
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/markdown"
-                                    putExtra(Intent.EXTRA_TEXT, tableMd)
-                                }
-                                context.startActivity(Intent.createChooser(share, "Export Roadmap Table (.md)"))
-                            },
-                            border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text("Export Table", color = tokens.textSecondary, fontSize = 12.sp)
+                            Text("Share study sheet", color = tokens.textPrimary, fontSize = 13.sp)
                         }
                     }
                     Surface(
                         color = tokens.surface,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -801,7 +802,7 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { addingTopicMsId = null },
                 containerColor = tokens.surface,
-                title = { Text("Add Topic", color = tokens.textPrimary) },
+                title = { Text("Add a topic", color = tokens.textPrimary) },
                 text = { StudyNexusInput(value = newTitle, onValueChange = { newTitle = it }, label = "Topic title") },
                 confirmButton = {
                     TextButton(onClick = {
@@ -820,10 +821,10 @@ fun RoadmapsScreen(
             ActionMenuSheet(
                 title = "Milestone ${ms.dayNumber}: ${ms.title}",
                 actions = listOf(
-                    SheetAction("Edit Milestone") { editingMilestone = ms },
-                    SheetAction("Move Up") { scope.launch { roadmapRepo.io { moveMilestoneOrder(rm.id, ms.id, -1) } } },
-                    SheetAction("Move Down") { scope.launch { roadmapRepo.io { moveMilestoneOrder(rm.id, ms.id, 1) } } },
-                    SheetAction("Delete Milestone", isDestructive = true) { scope.launch { roadmapRepo.io { deleteMilestone(ms.id) } } },
+                    SheetAction("Edit milestone") { editingMilestone = ms },
+                    SheetAction("Move up") { scope.launch { roadmapRepo.io { moveMilestoneOrder(rm.id, ms.id, -1) } } },
+                    SheetAction("Move down") { scope.launch { roadmapRepo.io { moveMilestoneOrder(rm.id, ms.id, 1) } } },
+                    SheetAction("Delete milestone", isDestructive = true) { scope.launch { roadmapRepo.io { deleteMilestone(ms.id) } } },
                 ),
                 onDismiss = { actionMilestone = null },
             )
@@ -833,11 +834,11 @@ fun RoadmapsScreen(
             ActionMenuSheet(
                 title = t.title,
                 actions = listOf(
-                    SheetAction("Notes & Resources") { notesTopic = t },
-                    SheetAction("Rename Topic") { renameTopic = t },
-                    SheetAction("Move to Day...") { moveDayTopic = t },
-                    SheetAction("Move Up") { scope.launch { roadmapRepo.io { moveTopicOrder(t.id, -1) } } },
-                    SheetAction("Move Down") { scope.launch { roadmapRepo.io { moveTopicOrder(t.id, 1) } } },
+                    SheetAction("Notes and links") { notesTopic = t },
+                    SheetAction("Rename topic") { renameTopic = t },
+                    SheetAction("Move to another milestone") { moveDayTopic = t },
+                    SheetAction("Move up") { scope.launch { roadmapRepo.io { moveTopicOrder(t.id, -1) } } },
+                    SheetAction("Move down") { scope.launch { roadmapRepo.io { moveTopicOrder(t.id, 1) } } },
                     SheetAction("Delete topic", isDestructive = true) { scope.launch { roadmapRepo.io { deleteTopic(t.id) } } },
                 ),
                 onDismiss = { actionTopic = null },
@@ -849,7 +850,7 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { renameTopic = null },
                 containerColor = tokens.surface,
-                title = { Text("Rename Topic", color = tokens.textPrimary) },
+                title = { Text("Rename topic", color = tokens.textPrimary) },
                 text = { StudyNexusInput(value = titleDraft, onValueChange = { titleDraft = it }, label = "Title") },
                 confirmButton = {
                     TextButton(onClick = {
@@ -869,12 +870,12 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { editingResource = null },
                 containerColor = tokens.surface,
-                title = { Text("Edit Resource", color = tokens.textPrimary) },
+                title = { Text("Edit link", color = tokens.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyNexusInput(value = rTitle, onValueChange = { rTitle = it }, label = "Title")
                         StudyNexusInput(value = rUrl, onValueChange = { rUrl = it; rErr = null }, label = "URL")
-                        rErr?.let { Text(it, color = tokens.danger, fontSize = 11.sp) }
+                        rErr?.let { Text(it, color = tokens.danger, fontSize = 12.sp) }
                     }
                 },
                 confirmButton = {
@@ -895,7 +896,7 @@ fun RoadmapsScreen(
                     Row {
                         TextButton(onClick = {
                             editingResource = null
-                            resourceDeleteCtrl.queueDelete(res)
+                            messages.deleteLater(setOf("resource:${res.id}"), res.title, "resource") { roadmapRepo.deleteResource(res.id) }
                         }) { Text("Delete", color = tokens.danger) }
                         TextButton(onClick = { editingResource = null }) { Text("Cancel", color = tokens.textMuted) }
                     }
@@ -933,7 +934,7 @@ fun RoadmapsScreen(
                             StudyNexusInput(value = notes, onValueChange = { notes = it }, placeholder = "Markdown notes...", singleLine = false, minLines = 4)
                         }
                         HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
-                        SectionEyebrow("TOPIC RESOURCES (${topicLinks.size})")
+                        SectionHeading("Links (${topicLinks.size})")
                         topicLinks.forEachIndexed { idx, link ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -943,7 +944,7 @@ fun RoadmapsScreen(
                                 Text(
                                     text = link.title,
                                     color = tokens.accent,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable {
@@ -955,13 +956,13 @@ fun RoadmapsScreen(
                                 TextButton(onClick = {
                                     topicLinks = topicLinks.filterIndexed { i, _ -> i != idx }
                                 }) {
-                                    Text("Remove", color = tokens.danger, fontSize = 11.sp)
+                                    Text("Remove", color = tokens.danger, fontSize = 12.sp)
                                 }
                             }
                         }
-                        StudyNexusInput(value = newLinkTitle, onValueChange = { newLinkTitle = it; linkErr = null }, label = "Link Title")
+                        StudyNexusInput(value = newLinkTitle, onValueChange = { newLinkTitle = it; linkErr = null }, label = "Title")
                         StudyNexusInput(value = newLinkUrl, onValueChange = { newLinkUrl = it; linkErr = null }, label = "Link URL (https://...)")
-                        linkErr?.let { Text(it, color = tokens.danger, fontSize = 11.sp) }
+                        linkErr?.let { Text(it, color = tokens.danger, fontSize = 12.sp) }
                         OutlinedButton(
                             onClick = {
                                 val tt = newLinkTitle.trim()
@@ -978,9 +979,9 @@ fun RoadmapsScreen(
                                 }
                             },
                             border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                         ) {
-                            Text("+ Add Link", color = tokens.textPrimary, fontSize = 12.sp)
+                            Text("+ Add a link", color = tokens.textPrimary, fontSize = 13.sp)
                         }
                     }
                 },
@@ -1000,7 +1001,7 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { moveDayTopic = null },
                 containerColor = tokens.surface,
-                title = { Text("Move to Day", color = tokens.textPrimary) },
+                title = { Text("Move to another milestone", color = tokens.textPrimary) },
                 text = {
                     Column(
                         modifier = Modifier
@@ -1038,19 +1039,19 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { showEditRoadmap = false },
                 containerColor = tokens.surface,
-                title = { Text("Edit Roadmap", color = tokens.textPrimary) },
+                title = { Text("Edit roadmap", color = tokens.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyNexusInput(value = eName, onValueChange = { eName = it }, label = "Name")
                         StudyNexusInput(value = eDesc, onValueChange = { eDesc = it }, label = "Description")
-                        StudyNexusInput(value = eDays, onValueChange = { eDays = it }, label = "Target Days")
+                        StudyNexusInput(value = eDays, onValueChange = { eDays = it }, label = "Target (days)")
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             listOf("focus", "pomodoro", "continuous").forEach { m ->
                                 StudyNexusOptionChip(
                                     label = m.replaceFirstChar { it.uppercase() },
                                     selected = eTimer == m,
                                     onClick = { eTimer = m },
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -1075,17 +1076,19 @@ fun RoadmapsScreen(
             ActionMenuSheet(
                 title = rm.name,
                 actions = listOf(
-                    SheetAction("Edit Roadmap") { showEditRoadmap = true },
-                    SheetAction(if (rm.isPinned) "Unpin from Top" else "Pin to Top") {
+                    SheetAction("Edit roadmap") { showEditRoadmap = true },
+                    SheetAction(if (rm.isPinned) "Unpin" else "Pin to top") {
                         scope.launch { roadmapRepo.io { togglePinned(rm.id, !rm.isPinned) } }
                     },
-                    SheetAction(if (rm.archivedAt == null) "Archive Roadmap" else "Restore Roadmap") {
+                    SheetAction("Export a fresh copy (nothing ticked)") { export(rm, withProgress = false) },
+                    SheetAction("Export with my progress") { export(rm, withProgress = true) },
+                    SheetAction(if (rm.archivedAt == null) "Archive roadmap" else "Restore roadmap") {
                         scope.launch {
                             roadmapRepo.io { setArchived(rm.id, rm.archivedAt == null) }
                             selectedRoadmapId = null
                         }
                     },
-                    SheetAction("Delete Roadmap", isDestructive = true) { showDeleteConfirm = true },
+                    SheetAction("Delete roadmap", isDestructive = true) { showDeleteConfirm = true },
                 ),
                 onDismiss = { showRoadmapActions = false },
             )
@@ -1093,7 +1096,7 @@ fun RoadmapsScreen(
 
         if (showStatusMenu) {
             ActionMenuSheet(
-                title = "Roadmap Status",
+                title = "Status",
                 actions = listOf("active", "planned", "paused", "completed").map { st ->
                     SheetAction(st.replaceFirstChar { it.uppercase() }) {
                         scope.launch { roadmapRepo.io { updateStatus(rm.id, st) } }
@@ -1111,7 +1114,7 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { showAddMilestone = false },
                 containerColor = tokens.surface,
-                title = { Text("Add Milestone", color = tokens.textPrimary) },
+                title = { Text("Add a milestone", color = tokens.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyNexusInput(value = msTitle, onValueChange = { msTitle = it }, label = "Title")
@@ -1128,7 +1131,7 @@ fun RoadmapsScreen(
                         val tops = msTopics
                         showAddMilestone = false
                         scope.launch { roadmapRepo.io { addMilestone(rm.id, t, o, d, tops) } }
-                    }) { Text("Add Milestone", color = tokens.accent) }
+                    }) { Text("Add a milestone", color = tokens.accent) }
                 },
                 dismissButton = { TextButton(onClick = { showAddMilestone = false }) { Text("Cancel", color = tokens.textMuted) } },
             )
@@ -1141,7 +1144,7 @@ fun RoadmapsScreen(
             AlertDialog(
                 onDismissRequest = { editingMilestone = null },
                 containerColor = tokens.surface,
-                title = { Text("Edit Milestone ${ms.dayNumber}", color = tokens.textPrimary) },
+                title = { Text("Edit milestone ${ms.dayNumber}", color = tokens.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudyNexusInput(value = msTitle, onValueChange = { msTitle = it }, label = "Title")
@@ -1188,7 +1191,7 @@ fun RoadmapsScreen(
                             roadmapRepo.io { deleteRoadmap(rm.id) }
                             selectedRoadmapId = null
                         }
-                    }) { Text("Delete Permanently", color = tokens.danger) }
+                    }) { Text("Delete forever", color = tokens.danger) }
                 },
                 dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel", color = tokens.textMuted) } },
             )
@@ -1249,67 +1252,61 @@ fun RoadmapsScreen(
                 else runCatching { MarkdownRoadmapParser.parseMarkdownTable(markdownText) }.getOrNull()
             }
 
-            Surface(
-                color = tokens.surface,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        StudyNexusOptionChip(
-                            label = "Manual",
-                            selected = !useMarkdown,
-                            onClick = { useMarkdown = false },
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudyNexusOptionChip(
-                            label = "Markdown Table",
-                            selected = useMarkdown,
-                            onClick = { useMarkdown = true },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+            Section(spacing = 12.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StudyNexusOptionChip(
+                        label = "Manual",
+                        selected = !useMarkdown,
+                        onClick = { useMarkdown = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudyNexusOptionChip(
+                        label = "Markdown table",
+                        selected = useMarkdown,
+                        onClick = { useMarkdown = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StudyNexusInput(value = name, onValueChange = { name = it }, label = "Roadmap Name", placeholder = "e.g. Rust Systems", modifier = Modifier.weight(1f))
-                        if (!useMarkdown) {
-                            StudyNexusInput(value = targetDaysText, onValueChange = { targetDaysText = it }, label = "Target Days", modifier = Modifier.width(96.dp))
-                        }
-                    }
-
-                    SectionEyebrow("DEFAULT TIMER")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("focus", "pomodoro", "continuous").forEach { m ->
-                            StudyNexusOptionChip(
-                                label = m.replaceFirstChar { it.uppercase() },
-                                selected = defaultTimer == m,
-                                onClick = { defaultTimer = m },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudyNexusInput(value = name, onValueChange = { name = it }, label = "Name", placeholder = "e.g. Rust Systems", modifier = Modifier.weight(1f))
                     if (!useMarkdown) {
-                        StudyNexusInput(value = description, onValueChange = { description = it }, label = "Description (optional)")
-                    } else {
-                        var promptCopied by remember { mutableStateOf(false) }
-                        LaunchedEffect(promptCopied) {
-                            if (promptCopied) {
-                                kotlinx.coroutines.delay(2000L)
-                                promptCopied = false
-                            }
+                        StudyNexusInput(value = targetDaysText, onValueChange = { targetDaysText = it }, label = "Target (days)", modifier = Modifier.width(96.dp))
+                    }
+                }
+
+                SectionHeading("Timer style")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("focus", "pomodoro", "continuous").forEach { m ->
+                        StudyNexusOptionChip(
+                            label = m.replaceFirstChar { it.uppercase() },
+                            selected = defaultTimer == m,
+                            onClick = { defaultTimer = m },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                if (!useMarkdown) {
+                    StudyNexusInput(value = description, onValueChange = { description = it }, label = "Description (optional)")
+                } else {
+                    var promptCopied by remember { mutableStateOf(false) }
+                    LaunchedEffect(promptCopied) {
+                        if (promptCopied) {
+                            kotlinx.coroutines.delay(2000L)
+                            promptCopied = false
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SectionEyebrow("MARKDOWN TABLE")
-                            TextButton(onClick = {
-                                val topicLine = name.trim().ifEmpty { "[Enter roadmap topic]" }
-                                val daysLine = targetDaysText.trim().takeIf { it.isNotEmpty() && it != "90" } ?: "[Enter target days, e.g. 30]"
-                                val prompt = """
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionHeading("Markdown table")
+                        TextButton(onClick = {
+                            val topicLine = name.trim().ifEmpty { "[Enter roadmap topic]" }
+                            val daysLine = targetDaysText.trim().takeIf { it.isNotEmpty() && it != "90" } ?: "[Enter target days, e.g. 30]"
+                            val prompt = """
 Generate a study roadmap formatted ONLY as a Markdown table with these exact 5 columns:
 | Day | Milestone | Objective | Topics | Duration |
 | --- | --- | --- | --- | --- |
@@ -1325,105 +1322,104 @@ Rules:
 Topic / Roadmap Name: $topicLine
 Desired Total Target Days (sum of Duration): $daysLine
 Additional Info (e.g. daily hours, focus areas, depth): [Optional]
-                                """.trimIndent()
-                                clipboardManager.setText(AnnotatedString(prompt))
-                                promptCopied = true
-                                parseError = null
-                            }) {
-                                Text(if (promptCopied) "Copied prompt!" else "Copy prompt", color = tokens.accent, fontSize = 11.sp)
-                            }
-                        }
-                        StudyNexusInput(
-                            value = markdownText,
-                            onValueChange = { markdownText = it; parseError = null },
-                            placeholder = "| Day | Milestone | Objective | Topics | Duration |",
-                            singleLine = false,
-                            minLines = 5,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    SectionEyebrow("COLOR SWATCH")
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(0..3, 4..7).forEach { range ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                range.forEach { idx ->
-                                    val c = CuratedRoadmapSwatches[idx]
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(34.dp)
-                                            .background(c, RoundedCornerShape(8.dp))
-                                            .border(
-                                                width = if (selectedSwatchIdx == idx) 2.dp else 0.dp,
-                                                color = if (selectedSwatchIdx == idx) tokens.textPrimary else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp),
-                                            )
-                                            .clickable { selectedSwatchIdx = idx },
-                                    )
-                                }
-                            }
+                            """.trimIndent()
+                            clipboardManager.setText(AnnotatedString(prompt))
+                            promptCopied = true
+                            parseError = null
+                        }) {
+                            Text(if (promptCopied) "Copied prompt!" else "Copy prompt", color = tokens.accent, fontSize = 12.sp)
                         }
                     }
-
-                    parseError?.let { Text(it, color = tokens.danger, fontSize = 12.sp) }
-                    Button(
-                        onClick = {
-                            val rName = name
-                            if (rName.isBlank()) return@Button
-                            val swatch = SchemaMigrations.CURATED_ROADMAP_COLORS[selectedSwatchIdx]
-                            val days = targetDaysText.toIntOrNull()?.coerceIn(1, 730) ?: 90
-                            val rMd = markdownText
-                            val rDesc = description
-                            val rTimer = defaultTimer
-                            if (useMarkdown) {
-                                scope.launch {
-                                    runCatching {
-                                        roadmapRepo.io { importFromMarkdown(rName, rMd, swatch, days, rTimer) }
-                                    }.onSuccess {
-                                        name = ""
-                                        markdownText = ""
-                                        parseError = null
-                                        topTab = RoadmapsTab.ACTIVE
-                                    }.onFailure { parseError = it.message }
-                                }
-                            } else {
-                                scope.launch {
-                                    roadmapRepo.io { createRoadmap(rName, swatch, rDesc, days, rTimer) }
-                                    name = ""
-                                    description = ""
-                                    topTab = RoadmapsTab.ACTIVE
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                        shape = RoundedCornerShape(8.dp),
+                    StudyNexusInput(
+                        value = markdownText,
+                        onValueChange = { markdownText = it; parseError = null },
+                        placeholder = "| Day | Milestone | Objective | Topics | Duration |",
+                        singleLine = false,
+                        minLines = 5,
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (useMarkdown) "Import Roadmap" else "Create Roadmap")
+                    )
+                }
+
+                SectionHeading("Color")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0..3, 4..7).forEach { range ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            range.forEach { idx ->
+                                val c = CuratedRoadmapSwatches[idx]
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .background(c, RoundedCornerShape(6.dp))
+                                        .border(
+                                            width = if (selectedSwatchIdx == idx) 2.dp else 0.dp,
+                                            color = if (selectedSwatchIdx == idx) tokens.textPrimary else Color.Transparent,
+                                            shape = RoundedCornerShape(6.dp),
+                                        )
+                                        .clickable { selectedSwatchIdx = idx },
+                                )
+                            }
+                        }
                     }
+                }
+
+                parseError?.let { Text(it, color = tokens.danger, fontSize = 13.sp) }
+                Button(
+                    onClick = {
+                        val rName = name
+                        if (rName.isBlank()) return@Button
+                        val swatch = SchemaMigrations.CURATED_ROADMAP_COLORS[selectedSwatchIdx]
+                        val days = targetDaysText.toIntOrNull()?.coerceIn(1, 730) ?: 90
+                        val rMd = markdownText
+                        val rDesc = description
+                        val rTimer = defaultTimer
+                        if (useMarkdown) {
+                            scope.launch {
+                                runCatching {
+                                    roadmapRepo.io { importFromMarkdown(rName, rMd, swatch, days, rTimer) }
+                                }.onSuccess {
+                                    name = ""
+                                    markdownText = ""
+                                    parseError = null
+                                    topTab = RoadmapsTab.ACTIVE
+                                }.onFailure { parseError = it.message }
+                            }
+                        } else {
+                            scope.launch {
+                                roadmapRepo.io { createRoadmap(rName, swatch, rDesc, days, rTimer) }
+                                name = ""
+                                description = ""
+                                topTab = RoadmapsTab.ACTIVE
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (useMarkdown) "Import roadmap" else "Create roadmap")
                 }
             }
 
             if (parsedPreview != null) {
-                SectionEyebrow("LIVE TABLE PREVIEW (${parsedPreview.size} DAYS)")
+                SectionHeading("Preview (${parsedPreview.size} milestones)")
                 parsedPreview.forEach { ms ->
                     Surface(
                         color = tokens.surface,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Milestone ${ms.dayNumber}: ${ms.title} (${ms.durationDays}d)", color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("Milestone ${ms.dayNumber}: ${ms.title} (${ms.durationDays}d)", color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             if (ms.objective.isNotBlank()) {
-                                Text(ms.objective, color = tokens.textMuted, fontSize = 11.sp)
+                                Text(ms.objective, color = tokens.textMuted, fontSize = 12.sp)
                             }
                             ms.topics.forEach { t ->
-                                Text("• ${if (t.done) "[x] " else ""}${t.title}", color = tokens.textSecondary, fontSize = 12.sp)
+                                Text("• ${if (t.done) "[x] " else ""}${t.title}", color = tokens.textSecondary, fontSize = 13.sp)
                             }
                         }
                     }
@@ -1438,7 +1434,7 @@ Additional Info (e.g. daily hours, focus areas, depth): [Optional]
                     val progress = if (rm.totalTopics > 0) rm.doneTopics.toFloat() / rm.totalTopics.toFloat() else 0f
                     Surface(
                         color = tokens.surface,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1451,10 +1447,10 @@ Additional Info (e.g. daily hours, focus areas, depth): [Optional]
                                     TextButton(onClick = {
                                         scope.launch { roadmapRepo.io { setArchived(rm.id, false) } }
                                     }) {
-                                        Text("Restore", color = tokens.accent, fontSize = 11.sp)
+                                        Text("Restore", color = tokens.accent, fontSize = 12.sp)
                                     }
                                 } else if (rm.isPinned) {
-                                    Text("PINNED", fontSize = 10.sp, color = tokens.accent)
+                                    Text("Pinned", fontSize = 12.sp, color = tokens.accent)
                                 }
                             }
                             LinearProgressIndicator(
@@ -1478,3 +1474,7 @@ Additional Info (e.g. daily hours, focus areas, depth): [Optional]
         }
     }
 }
+
+/** A file name such as "organic-chemistry". */
+internal fun fileSlug(name: String): String =
+    name.lowercase().replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), "-").trim('-').take(80).ifEmpty { "roadmap" }

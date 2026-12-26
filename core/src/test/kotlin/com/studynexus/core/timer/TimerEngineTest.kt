@@ -178,4 +178,46 @@ class TimerEngineTest {
         state = TimerEngine.addMinutes(state, -1000)
         assertEquals(60, state.phaseTargetSecs)
     }
+
+    private val usual = SessionLengths(25 * 60, 5 * 60)
+    private val longer = SessionLengths(50 * 60, 10 * 60)
+
+    @Test
+    fun `a length set for one session never becomes the usual one`() {
+        var state = TimerEngine.setSessionLengths(TimerState(), longer)
+        // Saving some other setting must not undo it.
+        state = TimerEngine.setUsualLengths(state, usual)
+        assertEquals(50 * 60, state.remainingSecs)
+
+        val running = TimerEngine.start(state, 0L)
+        assertEquals(50 * 60, running.remainingSecs)
+        assertEquals(running, TimerEngine.setSessionLengths(running, SessionLengths(60, 60)))
+        val after = TimerEngine.stopAndLog(running, 5 * 60_000L).state
+        assertEquals(TimerState(), after)
+
+        // A new usual length replaces one that is still waiting.
+        val waiting = TimerEngine.setSessionLengths(after, longer)
+        assertEquals(40 * 60, TimerEngine.setUsualLengths(waiting, SessionLengths(40 * 60, 300)).remainingSecs)
+    }
+
+    @Test
+    fun `a pomodoro uses its own lengths in every round`() {
+        val config = TimerConfig(mode = TimerMode.POMODORO, autoStartNextPomodoro = true)
+        var state = TimerEngine.start(TimerEngine.setSessionLengths(TimerState(config), longer), 0L)
+        state = TimerEngine.advance(state, 50 * 60_000L).state
+        assertEquals(10 * 60, state.phaseTargetSecs)
+        state = TimerEngine.advance(state, 60 * 60_000L).state
+        assertEquals(TimerPhase.FOCUS to 50 * 60, state.phase to state.phaseTargetSecs)
+        assertEquals(TimerState(config), TimerEngine.stopAndLog(state, 61 * 60_000L).state)
+    }
+
+    @Test
+    fun `minutes added before the start are kept`() {
+        val config = TimerConfig(focusDurationSecs = 30 * 60)
+        val state = TimerEngine.start(TimerEngine.addMinutes(TimerState(config), 5), 0L)
+        assertEquals(35 * 60, state.remainingSecs)
+        val done = TimerEngine.advance(state, 35 * 60_000L)
+        assertEquals(35, done.completedSession?.loggedMinutes)
+        assertEquals(30 * 60, done.state.remainingSecs)
+    }
 }

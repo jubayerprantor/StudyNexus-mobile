@@ -1,5 +1,7 @@
 package com.studynexus.mobile.data.repos
 
+import com.studynexus.core.parser.ParsedTopic
+import com.studynexus.core.parser.ParsedMilestone
 import android.content.ContentValues
 import com.studynexus.core.db.SchemaMigrations
 import com.studynexus.core.parser.MarkdownRoadmapParser
@@ -26,6 +28,15 @@ data class RoadmapSummaryRow(
     val totalTopics: Int,
     val doneTopics: Int,
     val loggedMinutes: Int,
+    val createdAt: String,
+)
+
+/** Finished and all milestones and topics, archived roadmaps included. */
+data class CompletionCounts(
+    val doneMilestones: Int = 0,
+    val totalMilestones: Int = 0,
+    val doneTopics: Int = 0,
+    val totalTopics: Int = 0,
 )
 
 data class MilestoneRow(
@@ -74,7 +85,8 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                    r.is_pinned, r.archived_at, r.scratchpad,
                    COUNT(DISTINCT t.id) AS total_topics,
                    COUNT(DISTINCT CASE WHEN t.done = 1 THEN t.id END) AS done_topics,
-                   COALESCE((SELECT SUM(s.duration_minutes) FROM session s WHERE s.roadmap_id = r.id), 0) AS logged_mins
+                   COALESCE((SELECT SUM(s.duration_minutes) FROM session s WHERE s.roadmap_id = r.id), 0) AS logged_mins,
+                   r.created_at
             FROM roadmap r
             LEFT JOIN milestone m ON m.roadmap_id = r.id
             LEFT JOIN topic t ON t.milestone_id = m.id
@@ -100,6 +112,7 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
                         totalTopics = c.getInt(10),
                         doneTopics = c.getInt(11),
                         loggedMinutes = c.getInt(12),
+                        createdAt = c.getString(13),
                     ),
                 )
             }
@@ -766,6 +779,37 @@ class RoadmapRepository(private val dbHelper: StudyNexusDatabase) {
     }
 
     suspend fun <T> io(block: RoadmapRepository.() -> T): T = withContext(Dispatchers.IO) { block() }
+
+    fun completionCounts(): CompletionCounts = dbHelper.readableDatabase.rawQuery(
+        "SELECT (SELECT COUNT(*) FROM milestone WHERE status = 'completed'), (SELECT COUNT(*) FROM milestone), " +
+            "(SELECT COUNT(*) FROM topic WHERE done = 1), (SELECT COUNT(*) FROM topic)",
+        null,
+    ).use { c ->
+        c.moveToFirst()
+        CompletionCounts(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3))
+    }
+
+    /**
+     * Writes a roadmap as a table that **From a table** reads back, here and on the desktop.
+     *
+     * @param withProgress false leaves every topic unticked, for a copy to share or start again
+     */
+    fun exportMarkdown(roadmap: RoadmapSummaryRow, withProgress: Boolean): String {
+        val topics = listTopicsForRoadmap(roadmap.id).groupBy { it.milestoneId }
+        val table = MarkdownRoadmapParser.formatMarkdownTable(
+            listMilestones(roadmap.id).map { ms ->
+                ParsedMilestone(
+                    dayNumber = ms.dayNumber,
+                    title = ms.title,
+                    objective = ms.objective.orEmpty(),
+                    topics = topics[ms.id].orEmpty().map { ParsedTopic(it.title, it.done && withProgress) },
+                    durationDays = ms.durationDays,
+                )
+            },
+        )
+        val description = roadmap.description?.trim().orEmpty()
+        return "# ${roadmap.name}\n\n" + (if (description.isEmpty()) "" else "$description\n\n") + table
+    }
 
     fun buildStudySheetMarkdown(roadmap: RoadmapSummaryRow): String {
         val topics = listTopicsForRoadmap(roadmap.id)

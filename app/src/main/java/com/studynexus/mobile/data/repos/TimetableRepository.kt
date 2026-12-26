@@ -3,6 +3,7 @@ package com.studynexus.mobile.data.repos
 import android.content.ContentValues
 import com.studynexus.core.calendar.IcsEngine
 import com.studynexus.core.calendar.IcsOccurrence
+import com.studynexus.core.calendar.ParsedCalendar
 import com.studynexus.mobile.data.StudyNexusDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,7 +57,13 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
         return list
     }
 
-    fun addIcsSource(name: String, rawIcs: String, icalUrl: String? = null, color: String = "#7A5BB0") {
+    /**
+     * Saves a calendar and returns what could be read from it.
+     *
+     * @throws com.studynexus.core.calendar.IcsException when it is not a readable calendar; nothing is saved then
+     */
+    fun addIcsSource(name: String, rawIcs: String, icalUrl: String? = null, color: String = "#7A5BB0"): ParsedCalendar {
+        val parsed = IcsEngine.parseCalendar(rawIcs)
         val now = Instant.now().toString()
         dbHelper.writableDatabase.insertOrThrow(
             "calendar_source",
@@ -75,6 +82,7 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
             },
         )
         notifyChanged()
+        return parsed
     }
 
     fun toggleSourceActive(id: String, active: Boolean) {
@@ -90,7 +98,9 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
         notifyChanged()
     }
 
-    fun updateSourceIcs(id: String, rawIcs: String) {
+    /** Replaces a calendar's events, or throws like [addIcsSource] and keeps the ones it has. */
+    fun updateSourceIcs(id: String, rawIcs: String): ParsedCalendar {
+        val parsed = IcsEngine.parseCalendar(rawIcs)
         val now = Instant.now().toString()
         dbHelper.writableDatabase.update(
             "calendar_source",
@@ -103,6 +113,7 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
             arrayOf(id),
         )
         notifyChanged()
+        return parsed
     }
 
     fun deleteSource(id: String) {
@@ -129,7 +140,8 @@ class TimetableRepository(private val dbHelper: StudyNexusDatabase) {
         val out = mutableListOf<IcsOccurrence>()
         for (src in listCalendarSources()) {
             if (!src.active || src.rawIcs.isNullOrBlank()) continue
-            val parsed = IcsEngine.parseIcs(src.rawIcs)
+            // A calendar saved by an older version may not be readable. The others still show.
+            val parsed = runCatching { IcsEngine.parseIcs(src.rawIcs) }.getOrNull() ?: continue
             out.addAll(IcsEngine.expandForRange(parsed, start, end, timezone))
         }
         return out.sortedWith(compareBy({ it.localDate }, { it.startTime }, { it.title }))

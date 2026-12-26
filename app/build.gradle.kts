@@ -1,3 +1,4 @@
+import java.time.Duration
 import java.io.File
 
 plugins {
@@ -20,9 +21,11 @@ android {
             ?.trim()
             ?.removePrefix("v")
             ?.takeIf { it.isNotBlank() }
-            ?: "0.1.0-beta.2"
+            ?: "0.1.0-beta.3"
         versionCode = appVersionCode
         versionName = appVersionName
+        manifestPlaceholders["oauthScheme"] = "com.studynexus.mobile"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val gdriveClientId = System.getenv("GDRIVE_CLIENT_ID")
             ?: System.getenv("EXPO_PUBLIC_GDRIVE_CLIENT_ID")
@@ -43,6 +46,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs next to the released app, with data of its own.
+            applicationIdSuffix = ".debug"
+            // Google returns the sign-in to the released app's address, so Drive is off here.
+            buildConfigField("String", "GDRIVE_CLIENT_ID", "\"\"")
+            manifestPlaceholders["oauthScheme"] = "com.studynexus.mobile.debug"
+        }
         release {
             ndk {
                 abiFilters += listOf("arm64-v8a")
@@ -74,6 +84,16 @@ android {
         buildConfig = true
     }
 
+    // These tests run both on the build machine and on virtual phones.
+    sourceSets {
+        getByName("test").java.srcDir("src/sharedTest/java")
+        getByName("androidTest").java.srcDir("src/sharedTest/java")
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -101,8 +121,28 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.junit4)
+    testRuntimeOnly(libs.junit.vintage.engine)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.androidx.test.runner)
+
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // The suite takes about a minute. A stuck test should fail, not hang the build.
+    timeout.set(Duration.ofMinutes(8))
+    // Optional pictures of the screens, drawn without a phone. See ScreensTest.
+    (project.findProperty("pictures") as String?)?.let {
+        systemProperty("studynexus.pictures", it)
+        systemProperty("robolectric.graphicsMode", "NATIVE")
+    }
 }

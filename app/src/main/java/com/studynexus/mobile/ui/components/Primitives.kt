@@ -1,5 +1,18 @@
 package com.studynexus.mobile.ui.components
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import com.studynexus.mobile.ui.theme.Inter
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +32,8 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -34,11 +49,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -56,20 +68,47 @@ import com.studynexus.mobile.ui.theme.HairlineBorder
 import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
 import com.studynexus.mobile.ui.theme.tabularNums
 
+/** Names a part of a page. */
 @Composable
-fun SectionEyebrow(
+fun SectionHeading(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = LocalStudyNexusTokens.current
     Text(
-        text = text.uppercase(),
-        fontSize = 11.sp,
+        text = text,
+        fontSize = 14.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.sp,
-        color = tokens.textMuted,
-        modifier = modifier,
+        color = LocalStudyNexusTokens.current.textPrimary,
+        modifier = modifier.semantics { heading() },
     )
+}
+
+/** A part of a page, set apart from what is above it by a thin line instead of a box. */
+@Composable
+fun Section(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 10.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = HairlineBorder, color = LocalStudyNexusTokens.current.borderSubtle)
+        Spacer(modifier = Modifier.height(16.dp))
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    }
+}
+
+/** One number with its name. */
+@Composable
+fun Stat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = LocalStudyNexusTokens.current.textPrimary,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, fontSize = 12.sp, color = LocalStudyNexusTokens.current.textMuted)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = valueColor, style = MaterialTheme.typography.titleMedium.tabularNums())
+    }
 }
 
 /**
@@ -84,16 +123,15 @@ fun StudyNexusInput(
     label: String? = null,
     singleLine: Boolean = true,
     minLines: Int = 1,
+    isNumber: Boolean = false,
 ) {
     val tokens = LocalStudyNexusTokens.current
     Column(modifier = modifier) {
         if (!label.isNullOrBlank()) {
             Text(
-                text = label.uppercase(),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp,
-                color = tokens.textMuted,
+                text = label,
+                fontSize = 13.sp,
+                color = tokens.textSecondary,
             )
             Spacer(modifier = Modifier.height(4.dp))
         }
@@ -102,8 +140,10 @@ fun StudyNexusInput(
             onValueChange = onValueChange,
             singleLine = singleLine,
             minLines = minLines,
+            keyboardOptions = if (isNumber) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
             textStyle = TextStyle(
                 color = tokens.textPrimary,
+                fontFamily = Inter,
                 fontSize = 14.sp,
                 textDirection = TextDirection.Content,
             ),
@@ -114,8 +154,8 @@ fun StudyNexusInput(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (singleLine) Modifier.height(44.dp) else Modifier.defaultMinSize(minHeight = 44.dp))
-                        .background(tokens.canvasBg, RoundedCornerShape(8.dp))
-                        .border(HairlineBorder, tokens.borderStrong, RoundedCornerShape(8.dp))
+                        .background(tokens.canvasBg, RoundedCornerShape(6.dp))
+                        .border(HairlineBorder, tokens.borderStrong, RoundedCornerShape(6.dp))
                         .padding(horizontal = 12.dp, vertical = if (singleLine) 0.dp else 10.dp),
                 ) {
                     if (value.isEmpty() && placeholder.isNotEmpty()) {
@@ -198,7 +238,7 @@ fun SmartTimeField(
             if (timeFormat == "12h") {
                 Surface(
                     color = if (isPm) tokens.surfaceActive else tokens.canvasBg,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(HairlineBorder, if (isPm) tokens.accent else tokens.borderStrong),
                     modifier = Modifier
                         .height(44.dp)
@@ -209,7 +249,7 @@ fun SmartTimeField(
                         Text(
                             text = if (isPm) "PM" else "AM",
                             color = if (isPm) tokens.textPrimary else tokens.textSecondary,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -219,7 +259,7 @@ fun SmartTimeField(
         if (rawText.isNotBlank()) {
             Text(
                 text = if (resolved != null) "→ ${TimeFormatter.formatTime(resolved, timeFormat)}" else "Enter e.g. 930, 2p, 2340",
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 color = if (resolved != null) tokens.accent else tokens.textMuted,
                 style = MaterialTheme.typography.bodySmall.tabularNums(),
             )
@@ -240,12 +280,15 @@ fun CompactLedgerRow(
     onMoreClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    /** Takes the place of [subtitle]. */
+    details: (@Composable () -> Unit)? = null,
 ) {
     val tokens = LocalStudyNexusTokens.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isCompletedOrPast) Modifier.alpha(0.65f) else Modifier)
+            // Details may hold buttons, which must not look disabled.
+            .then(if (isCompletedOrPast && details == null) Modifier.alpha(0.65f) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Row(
@@ -266,10 +309,12 @@ fun CompactLedgerRow(
                     color = if (isCompletedOrPast) tokens.textMuted else tokens.textPrimary,
                     textDecoration = if (isCompletedOrPast) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
                 )
-                if (!subtitle.isNullOrBlank()) {
+                if (details != null) {
+                    details()
+                } else if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = tokens.textMuted,
                         style = MaterialTheme.typography.bodySmall.tabularNums(),
                     )
@@ -280,7 +325,7 @@ fun CompactLedgerRow(
             } else if (!trailingMetric.isNullOrBlank()) {
                 Text(
                     text = trailingMetric,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = tokens.textSecondary,
                     style = MaterialTheme.typography.bodySmall.tabularNums(),
                 )
@@ -300,6 +345,20 @@ fun CompactLedgerRow(
     }
 }
 
+/** A checkbox that is easier to hit than its icon is large. */
+@Composable
+fun CheckBoxButton(checked: Boolean, title: String, onToggle: (Boolean) -> Unit) {
+    val tokens = LocalStudyNexusTokens.current
+    IconButton(onClick = { onToggle(!checked) }, modifier = Modifier.size(32.dp)) {
+        Icon(
+            imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+            contentDescription = if (checked) "Mark $title not done" else "Mark $title done",
+            tint = if (checked) tokens.accent else tokens.chkBorder,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
 data class SheetAction(
     val label: String,
     val isDestructive: Boolean = false,
@@ -316,21 +375,24 @@ fun ActionMenuSheet(
     val tokens = LocalStudyNexusTokens.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = tokens.surface,
         dragHandle = null,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // A small or sideways screen may not fit every action.
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            SectionEyebrow(text = title)
+            SectionHeading(text = title)
             Spacer(modifier = Modifier.height(6.dp))
             actions.forEach { action ->
                 Surface(
                     color = Color.Transparent,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -353,37 +415,6 @@ fun ActionMenuSheet(
     }
 }
 
-@Composable
-fun UndoBanner(
-    message: String,
-    undoKey: Any,
-    onUndo: () -> Unit,
-    onExpire: () -> Unit,
-) {
-    val tokens = LocalStudyNexusTokens.current
-    LaunchedEffect(undoKey) {
-        delay(5000L)
-        onExpire()
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = tokens.surfaceHover,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(HairlineBorder, tokens.borderStrong),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(message, color = tokens.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = onUndo) {
-                Text("Undo", color = tokens.accent, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
 /**
  * Calm Swiss-matte segmented option chip shared across all screens.
  */
@@ -400,9 +431,9 @@ fun StudyNexusOptionChip(
     val tokens = LocalStudyNexusTokens.current
     Surface(
         color = if (selected) tokens.surfaceActive else tokens.canvasBg,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(HairlineBorder, if (selected) tokens.accent else tokens.borderSubtle),
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
     ) {
         Box(
             modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
@@ -432,9 +463,17 @@ fun <T> StudyNexusSubtabBar(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalStudyNexusTokens.current
+    // Scrolls when the labels don't fit, for example with large text. Not with bringIntoView, which would also
+    // scroll the pages around the bar.
+    val scrollState = rememberScrollState()
+    LaunchedEffect(selected, scrollState.maxValue) {
+        if (scrollState.maxValue in 1 until Int.MAX_VALUE && tabs.size > 1) {
+            scrollState.animateScrollTo(scrollState.maxValue * tabs.indexOf(selected) / tabs.lastIndex)
+        }
+    }
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = modifier.horizontalScroll(scrollState),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEach { tab ->
@@ -442,17 +481,18 @@ fun <T> StudyNexusSubtabBar(
             Column(
                 modifier = Modifier
                     .width(IntrinsicSize.Max)
-                    .clickable { onSelect(tab) },
+                    .selectable(selected = isSelected, role = Role.Tab) { onSelect(tab) }
+                    .padding(top = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = labelOf(tab),
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isSelected) tokens.textPrimary else tokens.textMuted,
                     maxLines = 1,
                 )
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -461,39 +501,5 @@ fun <T> StudyNexusSubtabBar(
                 )
             }
         }
-    }
-}
-
-class DelayedDeleteController<T>(
-    private val idOf: (T) -> String,
-    private val onCommitDelete: (T) -> Unit,
-) {
-    var pending: T? by androidx.compose.runtime.mutableStateOf(null)
-        private set
-
-    fun queueDelete(item: T) {
-        val current = pending
-        if (current != null && idOf(current) != idOf(item)) {
-            onCommitDelete(current)
-        }
-        pending = item
-    }
-
-    fun undo(): T? {
-        val current = pending
-        pending = null
-        return current
-    }
-
-    fun flush() {
-        val current = pending ?: return
-        pending = null
-        onCommitDelete(current)
-    }
-
-    fun visibleItems(items: List<T>): List<T> {
-        val current = pending ?: return items
-        val hiddenId = idOf(current)
-        return items.filter { idOf(it) != hiddenId }
     }
 }

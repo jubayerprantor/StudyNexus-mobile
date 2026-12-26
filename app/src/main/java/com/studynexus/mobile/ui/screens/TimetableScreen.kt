@@ -1,14 +1,17 @@
 package com.studynexus.mobile.ui.screens
 
+import com.studynexus.mobile.ui.components.Section
+import com.studynexus.mobile.data.userMessage
+import com.studynexus.mobile.ui.components.MessageGroup
+import com.studynexus.mobile.ui.components.Message
+import com.studynexus.mobile.ui.components.LocalMessages
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +34,6 @@ import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +41,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,11 +56,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.studynexus.core.calendar.IcsOccurrence
 import com.studynexus.core.db.SchemaMigrations
+import com.studynexus.core.schedule.formatDay
 import com.studynexus.mobile.data.repos.AppSettings
 import com.studynexus.mobile.data.repos.CalendarSourceRow
 import com.studynexus.mobile.data.repos.RoadmapRepository
@@ -70,7 +70,6 @@ import com.studynexus.mobile.data.repos.TimetableRepository
 import com.studynexus.mobile.data.repos.TodayRepository
 import com.studynexus.mobile.sync.SafeIcsFetcher
 import com.studynexus.mobile.ui.components.CompactLedgerRow
-import com.studynexus.mobile.ui.components.SmartTimeField
 import com.studynexus.mobile.ui.components.StudyNexusInput
 import com.studynexus.mobile.ui.components.StudyNexusOptionChip
 import com.studynexus.mobile.ui.components.StudyNexusSubtabBar
@@ -82,16 +81,13 @@ import com.studynexus.mobile.ui.theme.tabularNums
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.util.Locale
 
 private enum class TimetableTab(val label: String) {
     SCHEDULE("Schedule"),
     ADD("Add"),
-    FEEDS("Feeds (.ics)"),
+    FEEDS("Calendars"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,28 +112,15 @@ fun TimetableScreen(
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var tappedItem by remember { mutableStateOf<ScheduleItemRow?>(null) }
     var editingItem by remember { mutableStateOf<ScheduleItemRow?>(null) }
-    val scheduleDeleteCtrl = remember {
-        com.studynexus.mobile.ui.components.DelayedDeleteController<ScheduleItemRow>(
-            idOf = { it.id },
-            onCommitDelete = { item -> scope.launch(Dispatchers.IO) { todayRepo.deleteScheduleItem(item.id) } },
-        )
-    }
-    DisposableEffect(Unit) {
-        onDispose { scheduleDeleteCtrl.flush() }
-    }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) scheduleDeleteCtrl.flush()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val messages = LocalMessages.current
 
     val weekStart = today.plusWeeks(weekOffset.toLong())
     val selectedDate = weekStart.plusDays(selectedOffset.coerceIn(0, dayRange - 1).toLong())
     var manualItems by remember { mutableStateOf<List<ScheduleItemRow>>(emptyList()) }
+    // The date that manualItems belongs to. Loading another day takes a moment.
+    var listedDate by remember { mutableStateOf(selectedDate) }
     var icsItems by remember { mutableStateOf<List<IcsOccurrence>>(emptyList()) }
     var sources by remember { mutableStateOf<List<CalendarSourceRow>>(emptyList()) }
     var roadmaps by remember { mutableStateOf<List<RoadmapSummaryRow>>(emptyList()) }
@@ -169,15 +152,15 @@ fun TimetableScreen(
                         ?: "Calendar"
                     text to "$calName (Imported)"
                 }
-                timetableRepo.io { addIcsSource(displayName, raw) }
-                feedStatus = "Imported '$displayName'."
-            }.onFailure { feedStatus = "Failed: ${it.message}" }
+                val parsed = timetableRepo.io { addIcsSource(displayName, raw) }
+                feedStatus = "Imported '$displayName': ${parsed.describe()}."
+            }.onFailure { feedStatus = "The calendar wasn't added. ${it.userMessage()}" }
         }
     }
 
     LaunchedEffect(selectedDate, todayVersion, timetableVersion, roadmapVersion) {
         val loaded = withContext(Dispatchers.IO) {
-            val m = todayRepo.listScheduleForDate(selectedDate)
+            val m = todayRepo.listScheduleForDate(selectedDate, includeSkipped = true)
             val ics = timetableRepo.expandActiveIcsOccurrences(selectedDate, selectedDate, settings.timezone)
             val srcs = timetableRepo.listCalendarSources()
             val rms = roadmapRepo.listRoadmaps(archived = false)
@@ -185,6 +168,7 @@ fun TimetableScreen(
         }
         @Suppress("UNCHECKED_CAST")
         manualItems = loaded[0] as List<ScheduleItemRow>
+        listedDate = selectedDate
         @Suppress("UNCHECKED_CAST")
         icsItems = loaded[1] as List<IcsOccurrence>
         @Suppress("UNCHECKED_CAST")
@@ -238,9 +222,9 @@ fun TimetableScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { weekOffset-- }) { Text("‹ Prev", color = tokens.textSecondary, fontSize = 12.sp) }
-                        TextButton(onClick = { weekOffset = 0; selectedOffset = 0 }) { Text("Today", color = tokens.accent, fontSize = 12.sp) }
-                        TextButton(onClick = { weekOffset++ }) { Text("Next ›", color = tokens.textSecondary, fontSize = 12.sp) }
+                        TextButton(onClick = { weekOffset-- }) { Text("‹ Prev", color = tokens.textSecondary, fontSize = 13.sp) }
+                        TextButton(onClick = { weekOffset = 0; selectedOffset = 0 }) { Text("Today", color = tokens.accent, fontSize = 13.sp) }
+                        TextButton(onClick = { weekOffset++ }) { Text("Next ›", color = tokens.textSecondary, fontSize = 13.sp) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(5 to "5d", 7 to "7d").forEach { (days, lbl) ->
@@ -248,7 +232,7 @@ fun TimetableScreen(
                                 label = lbl,
                                 selected = dayRange == days,
                                 onClick = { dayRange = days; if (selectedOffset >= days) selectedOffset = 0 },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 horizontalPadding = 10.dp,
                                 verticalPadding = 5.dp,
                             )
@@ -267,7 +251,7 @@ fun TimetableScreen(
                         Surface(
                             modifier = Modifier.weight(1f).clickable { selectedOffset = offset },
                             color = if (selected) tokens.accent else tokens.surface,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(HairlineBorder, if (isToday && !selected) tokens.accent else tokens.borderSubtle),
                         ) {
                             Column(
@@ -276,12 +260,12 @@ fun TimetableScreen(
                             ) {
                                 Text(
                                     text = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).take(2),
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = if (selected) tokens.accentInk else tokens.textMuted,
                                 )
                                 Text(
                                     text = d.dayOfMonth.toString(),
-                                    fontSize = 13.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (selected) tokens.accentInk else tokens.textPrimary,
                                     style = MaterialTheme.typography.bodySmall.tabularNums(),
@@ -311,289 +295,66 @@ fun TimetableScreen(
                     }
                 }
 
-                scheduleDeleteCtrl.pending?.let { deleted ->
-                    com.studynexus.mobile.ui.components.UndoBanner(
-                        message = "Deleted '${deleted.title}'",
-                        undoKey = deleted.id,
-                        onUndo = { scheduleDeleteCtrl.undo() },
-                        onExpire = { scheduleDeleteCtrl.flush() },
-                    )
-                }
-
-                val visibleManualItems = remember(manualItems, scheduleDeleteCtrl.pending) {
-                    scheduleDeleteCtrl.visibleItems(manualItems)
-                }
+                val visibleManualItems = manualItems.filter { "schedule:${it.id}" !in messages.hiddenKeys }
 
                 if (visibleManualItems.isEmpty() && icsItems.isEmpty()) {
-                    Text("No events scheduled for $selectedDate.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Nothing scheduled for ${formatDay(selectedDate, today)}.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
                 } else {
-                    Surface(
-                        color = tokens.surface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            visibleManualItems.forEach { item ->
-                                val checked = item.id in selectedIds
-                                CompactLedgerRow(
-                                    title = item.title,
-                                    subtitle = item.kind.uppercase(),
-                                    trailingMetric = TimeFormatter.formatRange(item.startTime, item.endTime, settings.timeFormat),
-                                    onClick = {
-                                        if (selectMode) {
-                                            selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
-                                        } else {
-                                            editingItem = item
-                                        }
-                                    },
-                                    leading = if (selectMode) {
-                                        {
-                                            Icon(
-                                                imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                                                contentDescription = null,
-                                                tint = if (checked) tokens.accent else tokens.chkBorder,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
+                    Section(spacing = 0.dp) {
+                        visibleManualItems.forEach { item ->
+                            val checked = item.id in selectedIds
+                            CompactLedgerRow(
+                                title = item.title,
+                                subtitle = item.kind.replaceFirstChar { it.uppercase() } + when {
+                                    item.isSkipped -> " · Skipped"
+                                    item.completedToday -> " · Done"
+                                    else -> ""
+                                },
+                                isCompletedOrPast = item.isSkipped,
+                                trailingMetric = TimeFormatter.formatRange(item.startTime, item.endTime, settings.timeFormat),
+                                onClick = {
+                                    if (selectMode) {
+                                        selectedIds = if (checked) selectedIds - item.id else selectedIds + item.id
                                     } else {
-                                        null
-                                    },
-                                )
-                            }
-                            icsItems.forEach { occ ->
-                                CompactLedgerRow(
-                                    title = occ.title,
-                                    subtitle = "ICS FEED (READ-ONLY)",
-                                    trailingMetric = if (occ.isAllDay) "All day" else TimeFormatter.formatRange(occ.startTime, occ.endTime, settings.timeFormat),
-                                )
-                            }
+                                        tappedItem = item
+                                    }
+                                },
+                                leading = if (selectMode) {
+                                    {
+                                        Icon(
+                                            imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                            contentDescription = null,
+                                            tint = if (checked) tokens.accent else tokens.chkBorder,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        icsItems.forEach { occ ->
+                            CompactLedgerRow(
+                                title = occ.title,
+                                subtitle = "From a calendar",
+                                trailingMetric = if (occ.coversWholeDay) "All day" else TimeFormatter.formatRange(occ.startTime, occ.endTime, settings.timeFormat),
+                            )
                         }
                     }
                 }
             }
 
             TimetableTab.ADD -> {
-                var title by rememberSaveable { mutableStateOf("") }
-                var start by rememberSaveable { mutableStateOf("9:00") }
-                var startPm by rememberSaveable { mutableStateOf(false) }
-                var end by rememberSaveable { mutableStateOf("10:00") }
-                var endPm by rememberSaveable { mutableStateOf(false) }
-                var kind by rememberSaveable { mutableStateOf("class") }
-                var isRoutine by rememberSaveable { mutableStateOf(true) }
-                var singleDateStr by rememberSaveable { mutableStateOf(selectedDate.toString()) }
-                var showAddDatePicker by remember { mutableStateOf(false) }
-                var selectedWeekdays by remember { mutableStateOf(setOf(selectedDate.dayOfWeek.value % 7)) }
-                var linkedRmId by rememberSaveable { mutableStateOf<String?>(null) }
+                val form = rememberSaveable(saver = RoutineFormState.Saver) {
+                    RoutineFormState(date = selectedDate, weekdays = setOf(selectedDate.dayOfWeek.value % 7))
+                }
                 var selectedSwatchIdx by rememberSaveable { mutableStateOf(0) }
                 var addError by remember { mutableStateOf<String?>(null) }
 
-                Surface(
-                    color = tokens.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        var showRmPicker by remember { mutableStateOf(false) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            StudyNexusOptionChip(
-                                label = "Routine",
-                                selected = isRoutine,
-                                onClick = { isRoutine = true },
-                                modifier = Modifier.weight(1f),
-                            )
-                            StudyNexusOptionChip(
-                                label = "Single Date",
-                                selected = !isRoutine,
-                                onClick = { isRoutine = false },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (!isRoutine) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    color = tokens.canvasBg,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clickable { showAddDatePicker = true },
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Date: $singleDateStr",
-                                            fontSize = 13.sp,
-                                            color = tokens.textPrimary,
-                                            style = MaterialTheme.typography.bodySmall.tabularNums(),
-                                        )
-                                        Text("▾", fontSize = 12.sp, color = tokens.textMuted)
-                                    }
-                                }
-                                StudyNexusOptionChip(
-                                    label = "Today",
-                                    selected = singleDateStr == today.toString(),
-                                    onClick = { singleDateStr = today.toString() },
-                                    fontSize = 11.sp,
-                                    horizontalPadding = 8.dp,
-                                    verticalPadding = 12.dp,
-                                )
-                                StudyNexusOptionChip(
-                                    label = "Tmrw",
-                                    selected = singleDateStr == today.plusDays(1).toString(),
-                                    onClick = { singleDateStr = today.plusDays(1).toString() },
-                                    fontSize = 11.sp,
-                                    horizontalPadding = 8.dp,
-                                    verticalPadding = 12.dp,
-                                )
-                            }
-                            if (showAddDatePicker) {
-                                val initMs = runCatching {
-                                    LocalDate.parse(singleDateStr).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-                                }.getOrDefault(System.currentTimeMillis())
-                                val dpState = rememberDatePickerState(initialSelectedDateMillis = initMs)
-                                DatePickerDialog(
-                                    onDismissRequest = { showAddDatePicker = false },
-                                    confirmButton = {
-                                        TextButton(onClick = {
-                                            dpState.selectedDateMillis?.let { ms ->
-                                                singleDateStr = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
-                                            }
-                                            showAddDatePicker = false
-                                        }) { Text("OK", color = tokens.accent) }
-                                    },
-                                    dismissButton = {
-                                        TextButton(onClick = { showAddDatePicker = false }) { Text("Cancel", color = tokens.textMuted) }
-                                    },
-                                ) {
-                                    DatePicker(state = dpState)
-                                }
-                            }
-                        }
-                        StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("class", "study", "task", "event", "work").forEach { k ->
-                                StudyNexusOptionChip(
-                                    label = k.replaceFirstChar { it.uppercase() },
-                                    selected = kind == k,
-                                    onClick = { kind = k },
-                                    fontSize = 11.sp,
-                                    horizontalPadding = 6.dp,
-                                    verticalPadding = 7.dp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                        val routingHint = if (kind == "class" || kind == "event") {
-                            "Routes to Today → CLASSES"
-                        } else {
-                            "Routes to Today → TASKS"
-                        }
-                        Text(routingHint, fontSize = 11.sp, color = tokens.textMuted)
-
-                        if (roadmaps.isNotEmpty()) {
-                            Text("Link Roadmap (optional)", fontSize = 11.sp, color = tokens.textMuted)
-                            val selectedRmName = roadmaps.firstOrNull { it.id == linkedRmId }?.name
-                            Surface(
-                                color = tokens.canvasBg,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(HairlineBorder, if (selectedRmName != null) tokens.accent else tokens.borderStrong),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clickable { showRmPicker = true },
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = selectedRmName ?: "None",
-                                        fontSize = 13.sp,
-                                        color = if (selectedRmName != null) tokens.textPrimary else tokens.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                    )
-                                    Text("▾", fontSize = 12.sp, color = tokens.textMuted)
-                                }
-                            }
-                            if (showRmPicker) {
-                                AlertDialog(
-                                    onDismissRequest = { showRmPicker = false },
-                                    containerColor = tokens.surface,
-                                    title = { Text("Link Roadmap", color = tokens.textPrimary) },
-                                    text = {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            StudyNexusOptionChip(
-                                                label = "None (unlinked)",
-                                                selected = linkedRmId == null,
-                                                onClick = { linkedRmId = null; showRmPicker = false },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                            roadmaps.forEach { rm ->
-                                                StudyNexusOptionChip(
-                                                    label = rm.name,
-                                                    selected = linkedRmId == rm.id,
-                                                    onClick = { linkedRmId = rm.id; showRmPicker = false },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    confirmButton = {
-                                        TextButton(onClick = { showRmPicker = false }) { Text("Close", color = tokens.textMuted) }
-                                    },
-                                )
-                            }
-                        }
-
-                        if (isRoutine) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf("S", "M", "T", "W", "T", "F", "S").forEachIndexed { dow, label ->
-                                    val active = dow in selectedWeekdays
-                                    StudyNexusOptionChip(
-                                        label = label,
-                                        selected = active,
-                                        onClick = {
-                                            selectedWeekdays = if (active) selectedWeekdays - dow else selectedWeekdays + dow
-                                        },
-                                        horizontalPadding = 4.dp,
-                                        verticalPadding = 8.dp,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-
-                        SmartTimeField(
-                            rawText = start,
-                            onRawTextChange = { start = it; addError = null },
-                            isPm = startPm,
-                            onIsPmChange = { startPm = it },
-                            timeFormat = settings.timeFormat,
-                            label = "Start Time",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        SmartTimeField(
-                            rawText = end,
-                            onRawTextChange = { end = it; addError = null },
-                            isPm = endPm,
-                            onIsPmChange = { endPm = it },
-                            timeFormat = settings.timeFormat,
-                            label = "End Time",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                Section(spacing = 10.dp) {
+                    RoutineFields(form, roadmaps, today, settings.timeFormat, isEditing = false)
+                    // A linked roadmap brings its own color.
+                    if (form.roadmapId == null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             listOf(0..3, 4..7).forEach { range ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -615,61 +376,28 @@ fun TimetableScreen(
                                 }
                             }
                         }
-                        addError?.let { Text(it, color = tokens.danger, fontSize = 12.sp) }
-                        Button(
-                            onClick = {
-                                if (title.isBlank()) {
-                                    addError = "Enter a title."
-                                    return@Button
-                                }
-                                if (isRoutine && selectedWeekdays.isEmpty()) {
-                                    addError = "Select at least one weekday."
-                                    return@Button
-                                }
-                                addError = null
-                                val st = TimeFormatter.parseSmartTime(
-                                    start,
-                                    settings.timeFormat,
-                                    forcePm = if (settings.timeFormat == "12h") startPm else null,
-                                )
-                                val en = TimeFormatter.parseSmartTime(
-                                    end,
-                                    settings.timeFormat,
-                                    forcePm = if (settings.timeFormat == "12h") endPm else null,
-                                )
-                                if (st == null || en == null) {
-                                    addError = "Enter valid start and end times."
-                                    return@Button
-                                }
-                                val t = title
-                                val k = kind
-                                val rm = linkedRmId
-                                val colorHex = SchemaMigrations.CURATED_ROADMAP_COLORS[selectedSwatchIdx]
-                                val routine = isRoutine
-                                val dows = selectedWeekdays
-                                val dateStr = singleDateStr
-                                scope.launch {
-                                    runCatching {
-                                        todayRepo.io {
-                                            if (routine) {
-                                                dows.forEach { dow ->
-                                                    addScheduleItem(t, k, dow, null, st, en, colorHex, rm)
-                                                }
-                                            } else {
-                                                addScheduleItem(t, k, null, dateStr, st, en, colorHex, rm)
-                                            }
-                                        }
-                                        title = ""
-                                        tab = TimetableTab.SCHEDULE
-                                    }.onFailure { addError = it.message ?: "Invalid schedule inputs." }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Save")
-                        }
+                    }
+                    addError?.let { Text(it, color = tokens.danger, fontSize = 13.sp) }
+                    Button(
+                        onClick = {
+                            val color = SchemaMigrations.CURATED_ROADMAP_COLORS[selectedSwatchIdx].takeIf { form.roadmapId == null }
+                            scope.launch {
+                                runCatching {
+                                    val input = form.toInput(settings.timeFormat)
+                                    todayRepo.io { addRoutine(input, color) }
+                                }.onSuccess {
+                                    addError = null
+                                    form.title = ""
+                                    form.repeats = false
+                                    tab = TimetableTab.SCHEDULE
+                                }.onFailure { addError = it.userMessage() }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Add routine")
                     }
                 }
             }
@@ -678,56 +406,49 @@ fun TimetableScreen(
                 var feedName by remember { mutableStateOf("") }
                 var feedUrl by remember { mutableStateOf("") }
 
-                Surface(
-                    color = tokens.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StudyNexusInput(value = feedName, onValueChange = { feedName = it }, label = "Feed Name")
-                        StudyNexusInput(value = feedUrl, onValueChange = { feedUrl = it }, label = "Calendar .ics URL (optional)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = {
-                                    if (feedName.isNotBlank() && feedUrl.isNotBlank()) {
-                                        val fName = feedName
-                                        val fUrl = feedUrl.trim()
-                                        scope.launch {
-                                            runCatching {
-                                                val normalizedUrl = SafeIcsFetcher.normalizeAndValidateIcsUrl(fUrl).toString()
-                                                val raw = SafeIcsFetcher.fetch(normalizedUrl)
-                                                timetableRepo.io { addIcsSource(fName, raw, normalizedUrl) }
-                                                feedName = ""
-                                                feedUrl = ""
-                                                feedStatus = "Subscribed & cached .ics feed."
-                                            }.onFailure { feedStatus = "Fetch failed: ${it.message}" }
-                                        }
+                Section(spacing = 10.dp) {
+                    StudyNexusInput(value = feedName, onValueChange = { feedName = it }, label = "Name")
+                    StudyNexusInput(value = feedUrl, onValueChange = { feedUrl = it }, label = "Calendar .ics URL (optional)")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                if (feedName.isNotBlank() && feedUrl.isNotBlank()) {
+                                    val fName = feedName
+                                    val fUrl = feedUrl.trim()
+                                    scope.launch {
+                                        runCatching {
+                                            val normalizedUrl = SafeIcsFetcher.normalizeAndValidateIcsUrl(fUrl).toString()
+                                            val raw = SafeIcsFetcher.fetch(normalizedUrl)
+                                            val parsed = timetableRepo.io { addIcsSource(fName, raw, normalizedUrl) }
+                                            feedName = ""
+                                            feedUrl = ""
+                                            feedStatus = "Added $fName: ${parsed.describe()}."
+                                        }.onFailure { feedStatus = "The calendar wasn't added. ${it.userMessage()}" }
                                     }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) {
-                                Text("Fetch URL", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = { icsFileLauncher.launch(arrayOf("text/calendar", "*/*")) },
-                                border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                            ) {
-                                Text("Pick .ics File", color = tokens.textPrimary, maxLines = 1)
-                            }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.weight(1f).height(44.dp),
+                        ) {
+                            Text("Add from link", maxLines = 1)
                         }
-                        feedStatus?.let { Text(it, color = tokens.accent, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { icsFileLauncher.launch(arrayOf("text/calendar", "*/*")) },
+                            border = BorderStroke(HairlineBorder, tokens.borderStrong),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.weight(1f).height(44.dp),
+                        ) {
+                            Text("Choose a file", color = tokens.textPrimary, maxLines = 1)
+                        }
                     }
+                    feedStatus?.let { Text(it, color = tokens.accent, fontSize = 13.sp) }
                 }
 
                 sources.forEach { src ->
                     Surface(
                         color = tokens.surface,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(HairlineBorder, tokens.borderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -739,10 +460,10 @@ fun TimetableScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(src.name, color = tokens.textPrimary, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = "${src.sourceKind.uppercase()} • ${if (src.active) "Active" else "Paused"}" +
+                                    text = "${(if (src.icalUrl.isNullOrBlank()) "From a file" else "From a link")} • ${if (src.active) "Active" else "Paused"}" +
                                         (src.lastSyncedAt?.let { " • Synced ${it.take(10)}" } ?: ""),
                                     color = tokens.textMuted,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                 )
                             }
                             Row {
@@ -751,18 +472,18 @@ fun TimetableScreen(
                                         scope.launch {
                                             runCatching {
                                                 val raw = SafeIcsFetcher.fetch(src.icalUrl)
-                                                timetableRepo.io { updateSourceIcs(src.id, raw) }
-                                                feedStatus = "Refreshed ${src.name}."
-                                            }.onFailure { feedStatus = "Refresh failed: ${it.message}" }
+                                                val parsed = timetableRepo.io { updateSourceIcs(src.id, raw) }
+                                                feedStatus = "Refreshed ${src.name}: ${parsed.describe()}."
+                                            }.onFailure { feedStatus = "The calendar wasn't refreshed. ${it.userMessage()}" }
                                         }
-                                    }) { Text("Refresh", color = tokens.accent, fontSize = 12.sp) }
+                                    }) { Text("Refresh", color = tokens.accent, fontSize = 13.sp) }
                                 }
                                 TextButton(onClick = {
                                     scope.launch(Dispatchers.IO) { timetableRepo.toggleSourceActive(src.id, !src.active) }
-                                }) { Text(if (src.active) "Pause" else "Enable", color = tokens.textSecondary, fontSize = 12.sp) }
+                                }) { Text(if (src.active) "Pause" else "Enable", color = tokens.textSecondary, fontSize = 13.sp) }
                                 TextButton(onClick = {
                                     scope.launch(Dispatchers.IO) { timetableRepo.deleteSource(src.id) }
-                                }) { Text("Delete", color = tokens.danger, fontSize = 12.sp) }
+                                }) { Text("Delete", color = tokens.danger, fontSize = 13.sp) }
                             }
                         }
                     }
@@ -779,7 +500,7 @@ fun TimetableScreen(
             onDismissRequest = { showBulkDeleteConfirm = false },
             containerColor = tokens.surface,
             title = { Text("Delete ${selectedIds.size} schedule items?", color = tokens.textPrimary) },
-            text = { Text("This cannot be undone.", color = tokens.textSecondary) },
+            text = { Text("Repeating items are deleted on all dates. This cannot be undone.", color = tokens.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     val ids = selectedIds.toList()
@@ -795,113 +516,62 @@ fun TimetableScreen(
         )
     }
 
+    tappedItem?.let { item ->
+        RoutineActionsDialog(
+            item = item,
+            date = listedDate,
+            today = today,
+            timeFormat = settings.timeFormat,
+            onToggleDone = {
+                tappedItem = null
+                val date = listedDate.toString()
+                scope.launch(Dispatchers.IO) { todayRepo.toggleScheduleCompletion(item.id, date, !item.completedToday) }
+            },
+            onEdit = {
+                tappedItem = null
+                editingItem = item
+            },
+            onToggleSkip = {
+                tappedItem = null
+                val date = listedDate
+                messages.scope.launch {
+                    todayRepo.io { setScheduleSkipped(item.id, date, !item.isSkipped) }
+                    if (item.isSkipped) return@launch
+                    messages.show(
+                        Message.undo(
+                            text = "Skipped \"${item.title}\" on ${formatDay(date, today)}",
+                            group = MessageGroup("skip") { "Skipped $it classes or blocks" },
+                        ) { todayRepo.io { setScheduleSkipped(item.id, date, false) } },
+                    )
+                }
+            },
+            onDelete = {
+                tappedItem = null
+                messages.deleteLater(setOf("schedule:${item.id}"), item.title, "routine") { todayRepo.deleteScheduleItem(item.id) }
+            },
+            onDismiss = { tappedItem = null },
+        )
+    }
+
     editingItem?.let { item ->
-        var eTitle by remember(item.id) { mutableStateOf(item.title) }
-        var eKind by remember(item.id) { mutableStateOf(item.kind) }
-        var eStart by remember(item.id) { mutableStateOf(item.startTime) }
-        var eStartPm by remember(item.id) { mutableStateOf(TimeFormatter.inferMeridiemPm(item.startTime) ?: false) }
-        var eEnd by remember(item.id) { mutableStateOf(item.endTime) }
-        var eEndPm by remember(item.id) { mutableStateOf(TimeFormatter.inferMeridiemPm(item.endTime) ?: false) }
         var editError by remember(item.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { editingItem = null },
-            containerColor = tokens.surface,
-            title = { Text("Edit Schedule Item", color = tokens.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudyNexusInput(value = eTitle, onValueChange = { eTitle = it }, label = "Title")
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("class", "study", "task", "event", "work").forEach { k ->
-                            val active = eKind == k
-                            Surface(
-                                color = if (active) tokens.surfaceActive else tokens.canvasBg,
-                                shape = RoundedCornerShape(6.dp),
-                                border = BorderStroke(HairlineBorder, if (active) tokens.accent else tokens.borderSubtle),
-                                modifier = Modifier.clickable { eKind = k },
-                            ) {
-                                Text(k, color = if (active) tokens.textPrimary else tokens.textMuted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                            }
-                        }
-                    }
-                    SmartTimeField(
-                        rawText = eStart,
-                        onRawTextChange = { eStart = it; editError = null },
-                        isPm = eStartPm,
-                        onIsPmChange = { eStartPm = it },
-                        timeFormat = settings.timeFormat,
-                        label = "Start Time",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    SmartTimeField(
-                        rawText = eEnd,
-                        onRawTextChange = { eEnd = it; editError = null },
-                        isPm = eEndPm,
-                        onIsPmChange = { eEndPm = it },
-                        timeFormat = settings.timeFormat,
-                        label = "End Time",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    editError?.let { Text(it, color = tokens.danger, fontSize = 11.sp) }
-                    TextButton(onClick = {
-                        val done = !item.completedToday
-                        val dateStr = selectedDate.toString()
-                        editingItem = null
-                        scope.launch(Dispatchers.IO) { todayRepo.toggleScheduleCompletion(item.id, dateStr, done) }
-                    }) {
-                        Text(
-                            if (item.completedToday) "Mark incomplete for $selectedDate" else "Mark done for $selectedDate",
-                            color = tokens.accent,
-                            fontSize = 12.sp,
-                        )
-                    }
+        RoutineEditDialog(
+            item = item,
+            date = listedDate,
+            today = today,
+            roadmaps = roadmaps,
+            timeFormat = settings.timeFormat,
+            error = editError,
+            onSave = { form ->
+                scope.launch {
+                    runCatching {
+                        val input = form.toInput(settings.timeFormat)
+                        todayRepo.io { updateRoutine(item.id, input) }
+                    }.onSuccess { editingItem = null }
+                        .onFailure { editError = it.userMessage() }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    val st = TimeFormatter.parseSmartTime(
-                        eStart,
-                        settings.timeFormat,
-                        forcePm = if (settings.timeFormat == "12h") eStartPm else null,
-                    )
-                    val en = TimeFormatter.parseSmartTime(
-                        eEnd,
-                        settings.timeFormat,
-                        forcePm = if (settings.timeFormat == "12h") eEndPm else null,
-                    )
-                    if (st == null || en == null) {
-                        editError = "Enter valid start and end times."
-                        return@TextButton
-                    }
-                    val t = eTitle
-                    val k = eKind
-                    scope.launch {
-                        runCatching {
-                            todayRepo.io {
-                                updateScheduleItem(
-                                    id = item.id,
-                                    title = t,
-                                    kind = k,
-                                    dayOfWeek = item.dayOfWeek,
-                                    date = item.date,
-                                    startTime = st,
-                                    endTime = en,
-                                    color = item.color,
-                                )
-                            }
-                            editingItem = null
-                        }.onFailure { editError = it.message ?: "Invalid schedule time." }
-                    }
-                }) { Text("Save", color = tokens.accent) }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        editingItem = null
-                        scheduleDeleteCtrl.queueDelete(item)
-                    }) { Text("Delete", color = tokens.danger) }
-                    TextButton(onClick = { editingItem = null }) { Text("Cancel", color = tokens.textMuted) }
-                }
-            },
+            onDismiss = { editingItem = null },
         )
     }
 }

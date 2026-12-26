@@ -1,13 +1,15 @@
 package com.studynexus.mobile.ui.screens
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
+import com.studynexus.mobile.ui.components.Stat
+import com.studynexus.mobile.ui.components.Section
+import com.studynexus.mobile.ui.components.LocalMessages
 import android.content.Intent
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -35,7 +36,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,12 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.studynexus.core.stats.StatsEngine
@@ -67,10 +64,8 @@ import com.studynexus.mobile.ui.components.CompactLedgerRow
 import com.studynexus.mobile.ui.components.StudyNexusInput
 import com.studynexus.mobile.ui.components.StudyNexusOptionChip
 import com.studynexus.mobile.ui.components.StudyNexusSubtabBar
-import com.studynexus.mobile.ui.components.UndoBanner
 import com.studynexus.mobile.ui.theme.HairlineBorder
 import com.studynexus.mobile.ui.theme.LocalStudyNexusTokens
-import com.studynexus.mobile.ui.theme.tabularNums
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -90,7 +85,7 @@ internal fun csvEscape(v: String): String {
     return "\"${neutralized.replace("\"", "\"\"")}\""
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LogsScreen(
     settings: AppSettings,
@@ -113,23 +108,8 @@ fun LogsScreen(
     var showLogModal by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var editingSession by remember { mutableStateOf<SessionRow?>(null) }
-    val sessionDeleteCtrl = remember {
-        com.studynexus.mobile.ui.components.DelayedDeleteController<SessionRow>(
-            idOf = { it.id },
-            onCommitDelete = { row -> scope.launch(Dispatchers.IO) { sessionRepo.deleteSession(row.id) } },
-        )
-    }
-    DisposableEffect(Unit) {
-        onDispose { sessionDeleteCtrl.flush() }
-    }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) sessionDeleteCtrl.flush()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val messages = LocalMessages.current
+    val hiddenKeys = messages.hiddenKeys
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -150,8 +130,8 @@ fun LogsScreen(
 
     val roadmapById = remember(roadmaps) { roadmaps.associateBy { it.id } }
 
-    val filtered = remember(sessions, filterTab, search, sessionDeleteCtrl.pending) {
-        sessionDeleteCtrl.visibleItems(sessions).filter { row ->
+    val filtered = remember(sessions, filterTab, search, hiddenKeys) {
+        sessions.filter { "session:${it.id}" !in hiddenKeys }.filter { row ->
             val tabMatch = when (filterTab) {
                 LogsFilterTab.ALL -> true
                 LogsFilterTab.PERSONAL -> row.roadmapId == null
@@ -212,29 +192,18 @@ fun LogsScreen(
         // Summary strip
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                "TODAY" to StatsEngine.formatDuration(todayMins.toLong()),
-                "7D" to StatsEngine.formatDuration(weekMins.toLong()),
-                "SHOWN (${filtered.size})" to StatsEngine.formatDuration(filteredTotalMins.toLong()),
-            ).forEach { (lbl, valStr) ->
-                Surface(
-                    color = tokens.surface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(lbl, fontSize = 10.sp, color = tokens.textMuted, fontWeight = FontWeight.SemiBold)
-                        Text(valStr, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = tokens.textPrimary, style = MaterialTheme.typography.bodyMedium.tabularNums())
-                    }
-                }
-            }
+                "Today" to StatsEngine.formatDuration(todayMins.toLong()),
+                "Last 7 days" to StatsEngine.formatDuration(weekMins.toLong()),
+                "Shown (${filtered.size})" to StatsEngine.formatDuration(filteredTotalMins.toLong()),
+            ).forEach { (lbl, valStr) -> Stat(lbl, valStr, Modifier.weight(1f)) }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { showLogModal = true },
+                contentPadding = PaddingValues(horizontal = 14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.accentInk),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
             ) {
                 Text("+ Log")
             }
@@ -261,10 +230,11 @@ fun LogsScreen(
                         type = "text/csv"
                         putExtra(Intent.EXTRA_TEXT, csv)
                     }
-                    context.startActivity(Intent.createChooser(share, "Export Sessions CSV"))
+                    context.startActivity(Intent.createChooser(share, "Export sessions"))
                 },
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
             ) {
                 Text("CSV", color = tokens.textPrimary)
             }
@@ -283,10 +253,11 @@ fun LogsScreen(
                         type = "text/markdown"
                         putExtra(Intent.EXTRA_TEXT, md)
                     }
-                    context.startActivity(Intent.createChooser(share, "Export Sessions MD"))
+                    context.startActivity(Intent.createChooser(share, "Export sessions"))
                 },
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
             ) {
                 Text("MD", color = tokens.textPrimary)
             }
@@ -304,7 +275,7 @@ fun LogsScreen(
         StudyNexusInput(
             value = search,
             onValueChange = { search = it },
-            placeholder = "Filter by title...",
+            placeholder = "Search by title",
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -329,7 +300,7 @@ fun LogsScreen(
                         startDateFilter = sDate
                         endDateFilter = eDate
                     },
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     horizontalPadding = 8.dp,
                     verticalPadding = 5.dp,
                     modifier = Modifier.weight(1f),
@@ -341,26 +312,26 @@ fun LogsScreen(
             OutlinedButton(
                 onClick = { showFromPicker = true },
                 border = BorderStroke(HairlineBorder, if (startDateFilter.isNotEmpty()) tokens.accent else tokens.borderStrong),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.weight(1f).height(40.dp),
             ) {
                 Text(
-                    text = if (startDateFilter.isNotEmpty()) "From: $startDateFilter" else "From: Any",
+                    text = if (startDateFilter.isNotEmpty()) "From: $startDateFilter" else "From: any date",
                     color = if (startDateFilter.isNotEmpty()) tokens.accent else tokens.textSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                 )
             }
             OutlinedButton(
                 onClick = { showToPicker = true },
                 border = BorderStroke(HairlineBorder, if (endDateFilter.isNotEmpty()) tokens.accent else tokens.borderStrong),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.weight(1f).height(40.dp),
             ) {
                 Text(
-                    text = if (endDateFilter.isNotEmpty()) "To: $endDateFilter" else "To: Any",
+                    text = if (endDateFilter.isNotEmpty()) "To: $endDateFilter" else "To: any date",
                     color = if (endDateFilter.isNotEmpty()) tokens.accent else tokens.textSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                 )
             }
@@ -426,10 +397,10 @@ fun LogsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StudyNexusOptionChip(
-                    label = "All Roadmaps",
+                    label = "All roadmaps",
                     selected = roadmapFilterId == null,
                     onClick = { roadmapFilterId = null },
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     horizontalPadding = 8.dp,
                     verticalPadding = 5.dp,
                 )
@@ -439,7 +410,7 @@ fun LogsScreen(
                         label = rm.name,
                         selected = active,
                         onClick = { roadmapFilterId = if (active) null else rm.id },
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         horizontalPadding = 8.dp,
                         verticalPadding = 5.dp,
                     )
@@ -454,61 +425,45 @@ fun LogsScreen(
                 endDateFilter = ""
                 roadmapFilterId = null
             }) {
-                Text("Clear filters", color = tokens.accent, fontSize = 12.sp)
+                Text("Clear filters", color = tokens.accent, fontSize = 13.sp)
             }
         }
 
-        sessionDeleteCtrl.pending?.let { deleted ->
-            UndoBanner(
-                message = "Deleted '${deleted.title}'",
-                undoKey = deleted.id,
-                onUndo = { sessionDeleteCtrl.undo() },
-                onExpire = { sessionDeleteCtrl.flush() },
-            )
-        }
-
-        Surface(
-            color = tokens.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(HairlineBorder, tokens.borderSubtle),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                if (filtered.isEmpty()) {
-                    Text("No sessions logged yet.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
-                } else {
-                    filtered.forEach { row ->
-                        val checked = row.id in selectedIds
-                        val rmLabel = row.roadmapId?.let { roadmapById[it]?.name }
-                        val sub = buildString {
-                            append("${row.localDate} • ${row.mode}")
-                            if (!rmLabel.isNullOrBlank()) append(" • $rmLabel")
-                        }
-                        CompactLedgerRow(
-                            title = row.title,
-                            subtitle = sub,
-                            trailingMetric = "${row.durationMinutes}m",
-                            onClick = {
-                                if (selectMode) {
-                                    selectedIds = if (checked) selectedIds - row.id else selectedIds + row.id
-                                } else {
-                                    editingSession = row
-                                }
-                            },
-                            leading = if (selectMode) {
-                                {
-                                    Icon(
-                                        imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
-                                        contentDescription = null,
-                                        tint = if (checked) tokens.accent else tokens.chkBorder,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                        )
+        Section(spacing = 0.dp) {
+            if (filtered.isEmpty()) {
+                Text("No sessions logged yet.", color = tokens.textMuted, style = MaterialTheme.typography.bodySmall)
+            } else {
+                filtered.forEach { row ->
+                    val checked = row.id in selectedIds
+                    val rmLabel = row.roadmapId?.let { roadmapById[it]?.name }
+                    val sub = buildString {
+                        append("${row.localDate} • ${row.mode}")
+                        if (!rmLabel.isNullOrBlank()) append(" • $rmLabel")
                     }
+                    CompactLedgerRow(
+                        title = row.title,
+                        subtitle = sub,
+                        trailingMetric = "${row.durationMinutes}m",
+                        onClick = {
+                            if (selectMode) {
+                                selectedIds = if (checked) selectedIds - row.id else selectedIds + row.id
+                            } else {
+                                editingSession = row
+                            }
+                        },
+                        leading = if (selectMode) {
+                            {
+                                Icon(
+                                    imageVector = if (checked) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                    contentDescription = null,
+                                    tint = if (checked) tokens.accent else tokens.chkBorder,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
         }
@@ -517,7 +472,7 @@ fun LogsScreen(
             OutlinedButton(
                 onClick = { limit += 100 },
                 border = BorderStroke(HairlineBorder, tokens.borderStrong),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Load more", color = tokens.textPrimary)
@@ -558,7 +513,7 @@ fun LogsScreen(
         AlertDialog(
             onDismissRequest = { showLogModal = false },
             containerColor = tokens.surface,
-            title = { Text("Log Study Session", color = tokens.textPrimary) },
+            title = { Text("Log a session", color = tokens.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
@@ -569,7 +524,7 @@ fun LogsScreen(
                                 label = m.replaceFirstChar { it.uppercase() },
                                 selected = mode == m,
                                 onClick = { mode = m },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -583,7 +538,7 @@ fun LogsScreen(
                                 label = "Unlinked",
                                 selected = linkedRmId == null,
                                 onClick = { linkedRmId = null },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 horizontalPadding = 8.dp,
                                 verticalPadding = 5.dp,
                             )
@@ -592,7 +547,7 @@ fun LogsScreen(
                                     label = rm.name,
                                     selected = linkedRmId == rm.id,
                                     onClick = { linkedRmId = rm.id },
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     horizontalPadding = 8.dp,
                                     verticalPadding = 5.dp,
                                 )
@@ -606,7 +561,7 @@ fun LogsScreen(
                 TextButton(
                     onClick = {
                         val mins = minsText.toIntOrNull()?.coerceAtLeast(1) ?: 25
-                        val t = title.ifBlank { "Manual Session" }
+                        val t = title.ifBlank { "Study session" }
                         val m = mode
                         val rm = linkedRmId
                         val n = notes.takeIf { it.isNotBlank() }
@@ -642,7 +597,7 @@ fun LogsScreen(
         AlertDialog(
             onDismissRequest = { editingSession = null },
             containerColor = tokens.surface,
-            title = { Text("Edit Session", color = tokens.textPrimary) },
+            title = { Text("Edit session", color = tokens.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudyNexusInput(value = title, onValueChange = { title = it }, label = "Title")
@@ -656,13 +611,13 @@ fun LogsScreen(
                                 label = m.replaceFirstChar { it.uppercase() },
                                 selected = mode == m,
                                 onClick = { mode = m },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 modifier = Modifier.weight(1f),
                             )
                         }
                     }
                     if (s.interruptions > 0) {
-                        Text("Interruptions: ${s.interruptions}", fontSize = 11.sp, color = tokens.textMuted)
+                        Text("Interruptions: ${s.interruptions}", fontSize = 12.sp, color = tokens.textMuted)
                     }
                     StudyNexusInput(value = notes, onValueChange = { notes = it }, label = "Notes")
                     if (roadmaps.isNotEmpty()) {
@@ -674,7 +629,7 @@ fun LogsScreen(
                                 label = "Unlinked",
                                 selected = linkedRmId == null,
                                 onClick = { linkedRmId = null },
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 horizontalPadding = 8.dp,
                                 verticalPadding = 5.dp,
                             )
@@ -683,7 +638,7 @@ fun LogsScreen(
                                     label = rm.name,
                                     selected = linkedRmId == rm.id,
                                     onClick = { linkedRmId = rm.id },
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     horizontalPadding = 8.dp,
                                     verticalPadding = 5.dp,
                                 )
@@ -716,7 +671,7 @@ fun LogsScreen(
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        sessionDeleteCtrl.queueDelete(s)
+                        messages.deleteLater(setOf("session:${s.id}"), s.title, "session") { sessionRepo.deleteSession(s.id) }
                         editingSession = null
                     }) { Text("Delete", color = tokens.danger) }
                     TextButton(onClick = { editingSession = null }) { Text("Cancel", color = tokens.textMuted) }

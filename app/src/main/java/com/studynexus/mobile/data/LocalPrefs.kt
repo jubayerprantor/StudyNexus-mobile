@@ -77,14 +77,30 @@ class LocalPrefs(context: Context) {
     }
 
     fun getFiredReminderKeys(): Set<String> = prefs.getStringSet(KEY_FIRED_REMINDERS, emptySet())?.toSet() ?: emptySet()
-    fun markReminderFired(key: String, todayStr: String) {
-        val updated = (getFiredReminderKeys().filter { it.startsWith("$todayStr|") } + key).takeLast(200).toSet()
+    fun markReminderFired(key: String, dateStr: String) {
+        // Keys start with their date. A class just after midnight fires the evening before, so keep a day more.
+        val oldest = runCatching { java.time.LocalDate.parse(dateStr).minusDays(1).toString() }.getOrDefault(dateStr)
+        val updated = (getFiredReminderKeys().filter { it.substringBefore('|') >= oldest } + key).toSet()
         prefs.edit().putStringSet(KEY_FIRED_REMINDERS, updated).apply()
+    }
+
+    fun wasNotificationPermissionAsked(): Boolean = prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)
+    fun markNotificationPermissionAsked() {
+        prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
     }
 
     fun getScheduledReminderReqs(): Set<String> = prefs.getStringSet(KEY_SCHEDULED_REMINDER_REQS, emptySet())?.toSet() ?: emptySet()
     fun setScheduledReminderReqs(reqs: Set<String>) {
         prefs.edit().putStringSet(KEY_SCHEDULED_REMINDER_REQS, reqs).apply()
+    }
+
+    /** Finished routines that were cleared from Today's list on [day]. A new day starts empty. */
+    fun getClearedRoutines(day: String): Set<String> =
+        prefs.getStringSet(KEY_CLEARED_ROUTINES, emptySet()).orEmpty()
+            .filter { it.startsWith("$day ") }.map { it.substringAfter(' ') }.toSet()
+
+    fun setClearedRoutines(day: String, keys: Set<String>) {
+        prefs.edit().putStringSet(KEY_CLEARED_ROUTINES, keys.map { "$day $it" }.toSet()).apply()
     }
 
     companion object {
@@ -102,6 +118,8 @@ class LocalPrefs(context: Context) {
         private const val KEY_LOCAL_DATA_REV = "local_data_revision"
         private const val KEY_LAST_UPLOADED_REV = "last_uploaded_revision"
         private const val KEY_LAST_ICS_REFRESH_MS = "last_ics_refresh_ms"
+        private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
+        private const val KEY_CLEARED_ROUTINES = "cleared_routines"
         private const val KEY_FIRED_REMINDERS = "fired_reminder_keys"
         private const val KEY_SCHEDULED_REMINDER_REQS = "scheduled_reminder_reqs"
     }

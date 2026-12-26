@@ -1,5 +1,9 @@
 package com.studynexus.mobile.timer
 
+import com.studynexus.mobile.data.StudyNexusAppContainer
+import com.studynexus.mobile.R
+import androidx.core.content.res.ResourcesCompat
+import androidx.compose.ui.graphics.toArgb
 import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.app.NotificationManager
@@ -41,7 +45,7 @@ object StrictFocusBlocker {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val allowedPackages = setOf(
-        "com.studynexus.mobile",
+        com.studynexus.mobile.BuildConfig.APPLICATION_ID,
         "com.android.systemui",
         "com.android.dialer",
         "com.google.android.dialer",
@@ -198,7 +202,7 @@ object StrictFocusBlocker {
         onForfeit: () -> Unit,
     ) {
         mainHandler.post {
-            val timeText = "${com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs)} remaining"
+            val timeText = "${com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs)} left"
             if (overlayView != null) {
                 overlayTitleView?.text = sessionTitle
                 overlayTimerView?.text = timeText
@@ -206,13 +210,16 @@ object StrictFocusBlocker {
             }
 
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+            val container = StudyNexusAppContainer.get(context)
+            val tokens = container.themePackRepo.resolveTokens(container.themePackRepo.activeIdFlow.value)
+            val textFont = ResourcesCompat.getFont(context, R.font.inter_400)
             val density = context.resources.displayMetrics.density
             fun dp(v: Int) = (v * density).toInt()
 
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setBackgroundColor(0xF5161615.toInt())
+                setBackgroundColor(tokens.canvasBg.copy(alpha = 0.96f).toArgb())
                 setPadding(dp(28), dp(28), dp(28), dp(28))
             }
 
@@ -221,28 +228,30 @@ object StrictFocusBlocker {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(24), dp(28), dp(24), dp(24))
                 background = GradientDrawable().apply {
-                    setColor(0xFF1C1C1A.toInt())
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), 0xFF333330.toInt())
+                    setColor(tokens.surface.toArgb())
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), tokens.border.toArgb())
                 }
             }
 
             val eyebrow = TextView(context).apply {
-                text = "STRICT FOCUS ACTIVE"
-                textSize = 11f
-                letterSpacing = 0.12f
-                setTextColor(0xFFDF7443.toInt())
+                text = "Strict focus is on"
+                textSize = 13f
+                typeface = textFont
+                setTextColor(tokens.textSecondary.toArgb())
             }
             val title = TextView(context).apply {
                 text = sessionTitle
                 textSize = 18f
-                setTextColor(0xFFECEAE4.toInt())
+                typeface = ResourcesCompat.getFont(context, R.font.inter_600)
+                setTextColor(tokens.textPrimary.toArgb())
                 setPadding(0, dp(10), 0, dp(4))
             }
             val timer = TextView(context).apply {
                 text = timeText
-                textSize = 30f
-                setTextColor(0xFFECEAE4.toInt())
+                textSize = 34f
+                typeface = ResourcesCompat.getFont(context, R.font.jetbrains_mono_600)
+                setTextColor(tokens.textPrimary.toArgb())
                 setPadding(0, 0, 0, dp(20))
             }
             overlayTitleView = title
@@ -251,10 +260,11 @@ object StrictFocusBlocker {
             val returnBtn = Button(context).apply {
                 text = "Return to StudyNexus"
                 isAllCaps = false
-                setTextColor(0xFF161615.toInt())
+                typeface = textFont
+                setTextColor(tokens.accentInk.toArgb())
                 background = GradientDrawable().apply {
-                    setColor(0xFFDF7443.toInt())
-                    cornerRadius = dp(8).toFloat()
+                    setColor(tokens.accent.toArgb())
+                    cornerRadius = dp(6).toFloat()
                 }
                 setPadding(dp(18), dp(12), dp(18), dp(12))
                 setOnClickListener {
@@ -267,16 +277,17 @@ object StrictFocusBlocker {
             }
 
             val forfeitBtn = Button(context).apply {
-                text = "Hold 3s to End Session"
+                text = "Hold 3s to end the session"
                 isAllCaps = false
-                setTextColor(0xFFE06C5A.toInt())
+                typeface = textFont
+                setTextColor(tokens.danger.toArgb())
                 setBackgroundColor(0x00000000)
                 setPadding(dp(16), dp(14), dp(16), dp(8))
                 var holdRunnable: Runnable? = null
                 setOnTouchListener { v, ev ->
                     when (ev.action) {
                         MotionEvent.ACTION_DOWN -> {
-                            text = "Keep holding (3s)..."
+                            text = "Keep holding…"
                             holdRunnable = Runnable {
                                 dismissOverlay(context)
                                 onForfeit()
@@ -286,7 +297,7 @@ object StrictFocusBlocker {
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             holdRunnable?.let { mainHandler.removeCallbacks(it) }
-                            text = "Hold 3s to End Session"
+                            text = "Hold 3s to end the session"
                             v.performClick()
                             true
                         }

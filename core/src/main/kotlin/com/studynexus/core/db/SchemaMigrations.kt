@@ -1,7 +1,7 @@
 package com.studynexus.core.db
 
 /**
- * Verbatim SQLite schema migrations 0001–0006 mirrored from StudyNexus Desktop.
+ * Verbatim SQLite schema migrations 0001–0009 mirrored from StudyNexus Desktop.
  */
 data class SqlMigration(
     val version: Int,
@@ -10,7 +10,7 @@ data class SqlMigration(
 )
 
 object SchemaMigrations {
-    const val LATEST_SCHEMA_VERSION = 6
+    const val LATEST_SCHEMA_VERSION = 9
     const val DEFAULT_ROADMAP_COLOR = "#3D6FB3"
 
     val CURATED_ROADMAP_COLORS: List<String> = listOf(
@@ -316,6 +316,42 @@ INSERT OR IGNORE INTO streak_policy_history
     (id, effective_from, streak_mode, min_daily_minutes, rest_weekdays_json, created_at)
 VALUES
     ('baseline', '1970-01-01', 'standard', 15, '[]', '1970-01-01T00:00:00Z');
+            """.trimIndent(),
+        ),
+        SqlMigration(
+            version = 7,
+            name = "0007_indexes",
+            sql = """
+-- Indexes-only performance migration (zero table/column changes).
+CREATE INDEX IF NOT EXISTS idx_session_topic_id ON session(topic_id);
+CREATE INDEX IF NOT EXISTS idx_session_roadmap_topic ON session(roadmap_id, topic_id);
+CREATE INDEX IF NOT EXISTS idx_session_subject_id ON session(subject_id);
+CREATE INDEX IF NOT EXISTS idx_roadmap_subject_id ON roadmap(subject_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_date ON schedule(date);
+CREATE INDEX IF NOT EXISTS idx_schedule_day_of_week ON schedule(day_of_week);
+CREATE INDEX IF NOT EXISTS idx_schedule_roadmap_id ON schedule(roadmap_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_completion_date ON schedule_completion(date);
+CREATE INDEX IF NOT EXISTS idx_one_off_task_completed_at ON one_off_task(completed_at)
+  WHERE completed_at IS NOT NULL;
+            """.trimIndent(),
+        ),
+        SqlMigration(
+            version = 8,
+            name = "0008_schedule_repeat",
+            sql = """
+-- Dated routines can repeat every N days or months. `date` is the first date, so versions that do
+-- not know these columns still show that one.
+ALTER TABLE schedule ADD COLUMN repeat_unit TEXT CHECK (repeat_unit IN ('day', 'month'));
+ALTER TABLE schedule ADD COLUMN repeat_every INTEGER CHECK (repeat_every > 0);
+ALTER TABLE schedule ADD COLUMN repeat_until TEXT;
+            """.trimIndent(),
+        ),
+        SqlMigration(
+            version = 9,
+            name = "0009_schedule_skipped_dates",
+            sql = """
+-- Dates on which a repeating routine does not take place, as a JSON array of YYYY-MM-DD.
+ALTER TABLE schedule ADD COLUMN skipped_dates TEXT NOT NULL DEFAULT '[]';
             """.trimIndent(),
         ),
     )

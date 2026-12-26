@@ -15,7 +15,6 @@ import com.studynexus.mobile.sync.GDriveSync
 import com.studynexus.mobile.sync.SafeIcsFetcher
 import com.studynexus.mobile.timer.StudyReminderScheduler
 import com.studynexus.mobile.timer.TimerController
-import com.studynexus.mobile.ui.components.DelayedDeleteController
 import com.studynexus.mobile.ui.components.TimeFormatter
 import com.studynexus.mobile.ui.components.sanitizeLatexInput
 import com.studynexus.mobile.ui.screens.csvEscape
@@ -182,7 +181,7 @@ class SecurityAndHardeningTest {
         val elapsedSecs = TimerController.computeElapsedFocusSeconds(running, 120_000L)
         assertTrue(elapsedSecs >= 60L)
 
-        val discarded = TimerController.computeDiscardState(cfg)
+        val discarded = TimerController.computeDiscardState(running)
         assertEquals(TimerPhase.IDLE, discarded.phase)
         assertFalse(discarded.isRunning)
         assertEquals(0L, discarded.sessionFocusMs)
@@ -238,29 +237,6 @@ class SecurityAndHardeningTest {
         assertEquals("${today}|s1|class|08:50", plan[0].dedupKey)
         assertEquals("${today}|ics:uid1:10:30|ics|10:20", plan[1].dedupKey)
         assertEquals("${today}|t1|task|14:00", plan[2].dedupKey)
-    }
-
-    @Test
-    fun `DelayedDeleteController hides pending item, supports undo, and flushes on exit`() {
-        val committed = mutableListOf<String>()
-        val ctrl = DelayedDeleteController<String>(
-            idOf = { it },
-            onCommitDelete = { committed.add(it) },
-        )
-
-        ctrl.queueDelete("r1")
-        assertEquals(listOf("r2", "r3"), ctrl.visibleItems(listOf("r1", "r2", "r3")))
-        assertEquals(emptyList<String>(), committed)
-
-        ctrl.undo()
-        assertEquals(listOf("r1", "r2", "r3"), ctrl.visibleItems(listOf("r1", "r2", "r3")))
-        assertEquals(emptyList<String>(), committed)
-
-        ctrl.queueDelete("r1")
-        ctrl.queueDelete("r2")
-        assertEquals(listOf("r1"), committed)
-        ctrl.flush()
-        assertEquals(listOf("r1", "r2"), committed)
     }
 
     @Test

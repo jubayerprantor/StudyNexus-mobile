@@ -12,6 +12,8 @@
     <uses-permission
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
+    <!-- Android 13+: granted on install, so class and task reminders arrive on time. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
@@ -36,7 +38,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="com.studynexus.mobile" />
+                <data android:scheme="${oauthScheme}" />
             </intent-filter>
         </activity>
         <service
@@ -57,11 +59,16 @@
             android:name=".timer.StudyReminderReceiver"
             android:exported="false" />
         <receiver
+            android:name=".timer.ReminderRefreshReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".timer.BootCompletedReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
     </application>

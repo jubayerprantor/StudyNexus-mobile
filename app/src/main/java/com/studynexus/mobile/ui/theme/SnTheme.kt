@@ -1,5 +1,6 @@
 package com.studynexus.mobile.ui.theme
 
+import android.content.res.Configuration
 import android.content.Context
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,7 +93,12 @@ object SnThemeValidator {
     }
 }
 
-class ThemePackRepository(context: Context) {
+/** Android sets both times when it installs the app, and changes only the second one on an update. */
+private fun isNewInstall(context: Context): Boolean = runCatching {
+    context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime == it.lastUpdateTime }
+}.getOrDefault(false)
+
+class ThemePackRepository(private val context: Context, private val isNewInstall: Boolean = isNewInstall(context)) {
     private val file = File(context.filesDir, "themes.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
 
@@ -159,7 +165,8 @@ class ThemePackRepository(context: Context) {
     fun deletePack(id: String) {
         updateStore { s ->
             val nextPacks = s.installedThemes.filterNot { it.id == id }
-            val nextActive = if (s.activeThemeId == id) "dark" else s.activeThemeId
+            val builtIn = if (s.installedThemes.any { it.id == id && it.base == "light" }) "light" else "dark"
+            val nextActive = if (s.activeThemeId == id) builtIn else s.activeThemeId
             s.copy(
                 installedThemes = nextPacks,
                 activeThemeId = nextActive,
@@ -241,8 +248,17 @@ class ThemePackRepository(context: Context) {
         runCatching { file.writeText(json.encodeToString(next)) }
     }
 
+    /** A new installation starts light or dark like the phone. From then on it keeps the theme last used. */
+    private fun firstTheme(): ThemeStoreFile {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val isLight = isNewInstall && uiMode == Configuration.UI_MODE_NIGHT_NO
+        val first = ThemeStoreFile(activeThemeId = if (isLight) "light" else "dark")
+        runCatching { file.writeText(json.encodeToString(first)) }
+        return first
+    }
+
     private fun loadFromDisk(): ThemeStoreFile {
-        if (!file.exists()) return ThemeStoreFile()
+        if (!file.exists()) return firstTheme()
         return runCatching { json.decodeFromString<ThemeStoreFile>(file.readText()) }.getOrDefault(ThemeStoreFile())
     }
 }

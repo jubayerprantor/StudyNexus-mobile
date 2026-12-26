@@ -1,5 +1,7 @@
 package com.studynexus.mobile
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
 import android.app.Activity
 import android.content.Intent
 import android.os.Build
@@ -12,13 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalView
@@ -53,7 +49,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,7 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +87,9 @@ import com.studynexus.mobile.data.repos.TodayRepository
 import com.studynexus.mobile.sync.GDriveSync
 import com.studynexus.mobile.timer.TimerController
 import com.studynexus.mobile.ui.components.BrandMark
+import com.studynexus.mobile.ui.components.LocalMessages
+import com.studynexus.mobile.ui.components.Message
+import com.studynexus.mobile.ui.components.MessageHost
 import com.studynexus.mobile.ui.screens.AnalyticsScreen
 import com.studynexus.mobile.ui.screens.LogsScreen
 import com.studynexus.mobile.ui.screens.RoadmapsScreen
@@ -117,6 +114,24 @@ private enum class NavTab(val label: String, @DrawableRes val iconRes: Int) {
 class MainActivity : ComponentActivity() {
     private lateinit var gDriveSync: GDriveSync
 
+    private val askForNotifications =
+        registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    com.studynexus.mobile.timer.StudyReminderScheduler.rescheduleAll(applicationContext)
+                }
+            }
+        }
+
+    /** Android 13+ blocks every notification until the user agrees. Asked once; Settings offers it again. */
+    private fun askForNotificationsOnce(localPrefs: com.studynexus.mobile.data.LocalPrefs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (com.studynexus.mobile.timer.StudyReminderScheduler.hasNotificationPermission(this)) return
+        if (localPrefs.wasNotificationPermissionAsked()) return
+        localPrefs.markNotificationPermissionAsked()
+        askForNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -136,11 +151,13 @@ class MainActivity : ComponentActivity() {
         val themePackRepo = container.themePackRepo
         gDriveSync = container.gDriveSync
         val timerController = container.timerController
+        askForNotificationsOnce(container.localPrefs)
 
         val initialSettings = settingsRepo.settingsFlow.value
         lifecycleScope.launch(Dispatchers.IO) {
             todayRepo.cleanupCompletedOneOffTasks(initialSettings.timezone, initialSettings.completedTaskRetention)
         }
+        lifecycleScope.launch { gDriveSync.protectStoredSignIn() }
         intent?.data?.let { uri -> lifecycleScope.launch { gDriveSync.handleOAuthRedirect(uri) } }
 
         setContent {
@@ -176,6 +193,7 @@ class MainActivity : ComponentActivity() {
 
             StudyNexusTheme(tokens = resolvedTokens) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalMessages provides container.messages) {
                     StudyNexusShell(
                         settings = settings,
                         sessionVersion = sessionVersion,
@@ -196,6 +214,7 @@ class MainActivity : ComponentActivity() {
                         gDriveSync = gDriveSync,
                         timerController = timerController,
                     )
+                    }
                     if (showLaunchIntro) {
                         LaunchCurtainOverlay(
                             tokens = resolvedTokens,
@@ -295,6 +314,7 @@ private fun StudyNexusShell(
                 )
             }
         } else {
+            var roadmapToOpen by remember { mutableStateOf<String?>(null) }
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
@@ -327,6 +347,11 @@ private fun StudyNexusShell(
                         onNavigateToToday = {
                             showSettings = false
                             activeTab = NavTab.TODAY
+                        },
+                        roadmapToOpen = roadmapToOpen,
+                        onOpenRoadmap = { id ->
+                            roadmapToOpen = id
+                            if (id != null) activeTab = NavTab.ROADMAPS
                         },
                     )
                 }
@@ -430,7 +455,7 @@ private fun StudyNexusShell(
                 if (!imeVisible) {
                     HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
                     PhoneBottomNav(
-                        activeTab = activeTab,
+                        activeTab = activeTab.takeIf { !showSettings },
                         onSelectTab = {
                             showSettings = false
                             activeTab = it
@@ -440,73 +465,34 @@ private fun StudyNexusShell(
             }
         }
 
-        val pendingTopicCompletion by timerController.pendingTopicCompletion.collectAsState()
-        var activeTopicPrompt by remember { mutableStateOf<com.studynexus.mobile.timer.TimerController.PendingTopicCompletion?>(null) }
-        val promptScope = rememberCoroutineScope()
-        LaunchedEffect(pendingTopicCompletion) {
-            val pending = pendingTopicCompletion
-            if (pending == null) {
-                activeTopicPrompt = null
-            } else {
-                val alreadyDone = withContext(Dispatchers.IO) { roadmapRepo.isTopicDone(pending.topicId) }
-                if (alreadyDone) {
-                    timerController.dismissPendingTopicCompletion()
-                    activeTopicPrompt = null
-                } else {
-                    activeTopicPrompt = pending
-                }
-            }
+        val messages = LocalMessages.current
+        val loggedTopic by timerController.pendingTopicCompletion.collectAsState()
+        LaunchedEffect(loggedTopic) {
+            val topic = loggedTopic ?: return@LaunchedEffect
+            val isDone = withContext(Dispatchers.IO) { roadmapRepo.isTopicDone(topic.topicId) }
+            timerController.dismissPendingTopicCompletion()
+            if (isDone) return@LaunchedEffect
+            messages.show(
+                Message(
+                    text = "Logged ${topic.loggedMinutes}m on \"${topic.topicTitle}\". Is the topic finished?",
+                    actionLabel = "Mark done",
+                    action = { roadmapRepo.io { toggleTopicDone(topic.topicId, true) } },
+                    isQuestion = true,
+                    durationMs = 10_000L,
+                ),
+            )
         }
-        activeTopicPrompt?.let { prompt ->
-            Surface(
-                color = tokens.surface,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, tokens.borderStrong),
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 72.dp)
-                    .fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Logged ${prompt.loggedMinutes}m on \"${prompt.topicTitle}\". Mark topic completed?",
-                        color = tokens.textPrimary,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(onClick = { timerController.dismissPendingTopicCompletion() }) {
-                            Text("Keep Active", color = tokens.textMuted)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val topicId = prompt.topicId
-                                timerController.dismissPendingTopicCompletion()
-                                promptScope.launch {
-                                    roadmapRepo.io { toggleTopicDone(topicId, true) }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.accent,
-                                contentColor = tokens.accentInk,
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Text("Mark Done")
-                        }
-                    }
-                }
-            }
-        }
+        val hasBottomNav = !isRealTablet && !isPhoneLandscape && !imeVisible
+        MessageHost(
+            messages,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = if (hasBottomNav) 64.dp else 10.dp)
+                .widthIn(max = 480.dp),
+        )
     }
 }
 
@@ -641,7 +627,7 @@ private fun PhoneConcaveTopBar(
 
 @Composable
 private fun PhoneBottomNav(
-    activeTab: NavTab,
+    activeTab: NavTab?,
     onSelectTab: (NavTab) -> Unit,
 ) {
     val tokens = LocalStudyNexusTokens.current
@@ -663,7 +649,7 @@ private fun PhoneBottomNav(
                     .padding(horizontal = 4.dp)
                     .background(
                         color = if (selected) tokens.sidebarActive else Color.Transparent,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                     )
                     .clickable { onSelectTab(tab) },
                 contentAlignment = Alignment.Center,
@@ -737,22 +723,6 @@ private fun TabletSidebar(
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-        Text(
-            text = "PINNED",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 1.sp,
-            color = tokens.textMuted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-        Text(
-            text = "No pinned roadmaps yet",
-            fontSize = 12.sp,
-            color = tokens.textMuted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-
         Spacer(modifier = Modifier.weight(1f))
         HorizontalDivider(thickness = HairlineBorder, color = tokens.borderSubtle)
         Spacer(modifier = Modifier.height(4.dp))
@@ -782,7 +752,7 @@ private fun SidebarItem(
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .background(
                 color = if (selected) tokens.sidebarActive else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(6.dp),
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp),
@@ -841,7 +811,7 @@ private fun PhoneLandscapeRail(
             if (showLiveTimer) {
                 Text(
                     text = com.studynexus.mobile.ui.components.TimeFormatter.formatClock(remainingSecs),
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = tokens.accent,
                     style = MaterialTheme.typography.labelSmall.tabularNums(),
@@ -855,7 +825,7 @@ private fun PhoneLandscapeRail(
                         .size(40.dp)
                         .background(
                             color = if (selected) tokens.surfaceActive else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                         )
                         .clickable { onSelectTab(tab) },
                     contentAlignment = Alignment.Center,
@@ -887,7 +857,7 @@ private fun PhoneLandscapeRail(
                     .size(36.dp)
                     .background(
                         color = if (showSettings) tokens.surfaceActive else Color.Transparent,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                     )
                     .clickable(onClick = onSelectSettings),
                 contentAlignment = Alignment.Center,
@@ -929,6 +899,8 @@ private fun ScreenHost(
     scrollToTimerTick: Int,
     onTimerScrolledOut: (Boolean) -> Unit,
     onNavigateToToday: () -> Unit,
+    roadmapToOpen: String? = null,
+    onOpenRoadmap: (String?) -> Unit = {},
 ) {
     if (showSettings) {
         SettingsScreen(
@@ -964,7 +936,11 @@ private fun ScreenHost(
             sessionVersion = sessionVersion,
             roadmapRepo = roadmapRepo,
             timerController = timerController,
+            sessionRepo = sessionRepo,
+            timezone = settings.timezone,
             onNavigateToToday = onNavigateToToday,
+            roadmapToOpen = roadmapToOpen,
+            onRoadmapOpened = { onOpenRoadmap(null) },
         )
         NavTab.TIMETABLE -> TimetableScreen(
             settings = settings,
@@ -984,7 +960,7 @@ private fun ScreenHost(
             sessionRepo = sessionRepo,
             todayRepo = todayRepo,
             roadmapRepo = roadmapRepo,
-            timetableRepo = timetableRepo,
+            onOpenRoadmap = onOpenRoadmap,
         )
         NavTab.LOGS -> LogsScreen(
             settings = settings,

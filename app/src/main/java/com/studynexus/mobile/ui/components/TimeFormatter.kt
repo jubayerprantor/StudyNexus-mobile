@@ -1,5 +1,8 @@
 package com.studynexus.mobile.ui.components
 
+import java.time.ZoneOffset
+import java.time.ZoneId
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -7,16 +10,28 @@ import java.util.Locale
 object TimeFormatter {
     private val fmt24 = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
     private val fmt12 = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val day = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)
+
+    /** Formats a UTC time such as `2026-12-25T14:30:00Z` for the user, as "25 Dec 2026, 2:30 PM". */
+    fun formatTimestamp(utc: String, timezone: String, timeFormat: String): String {
+        val time = runCatching { LocalDateTime.parse(utc.take(19).replace(' ', 'T')) }.getOrNull() ?: return utc
+        val zone = runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.systemDefault())
+        val local = time.atZone(ZoneOffset.UTC).withZoneSameInstant(zone)
+        return "${local.format(day)}, ${local.format(if (timeFormat == "24h") fmt24 else fmt12)}"
+    }
 
     /**
      * Formats an `HH:mm` string according to `settings.timeFormat` (`"12h"` or `"24h"`).
      */
     fun formatTime(hhMm: String, timeFormat: String): String {
+        // An event that runs to midnight ends at 24:00.
+        if (hhMm.trim() == "24:00") return if (timeFormat == "24h") "24:00" else "12:00 AM"
         val parsed = runCatching { LocalTime.parse(hhMm.trim(), fmt24) }.getOrNull() ?: return hhMm
         return if (timeFormat == "24h") parsed.format(fmt24) else parsed.format(fmt12)
     }
 
     fun formatRange(startHhMm: String, endHhMm: String, timeFormat: String): String {
+        if (startHhMm == endHhMm) return formatTime(startHhMm, timeFormat)
         return "${formatTime(startHhMm, timeFormat)}–${formatTime(endHhMm, timeFormat)}"
     }
 

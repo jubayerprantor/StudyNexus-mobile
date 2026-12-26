@@ -2,15 +2,25 @@ package com.studynexus.core.streak
 
 import java.time.Instant
 import java.time.LocalDate
-import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.time.temporal.ChronoUnit
 
-enum class StreakPolicyMode {
-    STANDARD,
-    STRICT,
-    FLEXIBLE,
+/**
+ * Streak rules a person can choose, with the same limits as the desktop app.
+ *
+ * @property maxFreezes most freezes that can be held at once
+ * @property maxBridgeDays most missed days in a row that freezes can cover
+ * @property maxRestDays most rest days a week
+ */
+enum class StreakPolicyMode(
+    val maxFreezes: Int,
+    val maxBridgeDays: Int,
+    val maxRestDays: Int,
+    val strictness: Int,
+) {
+    STANDARD(maxFreezes = 3, maxBridgeDays = 2, maxRestDays = 1, strictness = 1),
+    STRICT(maxFreezes = 0, maxBridgeDays = 0, maxRestDays = 0, strictness = 2),
+    FLEXIBLE(maxFreezes = 1, maxBridgeDays = 1, maxRestDays = 2, strictness = 0),
 }
 
 data class StreakPolicyRule(
@@ -18,7 +28,12 @@ data class StreakPolicyRule(
     val mode: StreakPolicyMode,
     val minDailyMinutes: Int = 15,
     val restWeekdays: Set<Int> = emptySet(), // 0 = Sunday .. 6 = Saturday
-)
+) {
+    /** Minutes that make a day count. */
+    val requiredMinutes: Int get() = maxOf(minDailyMinutes, StreakEngine.MIN_DAILY_MINUTES_FLOOR)
+
+    fun isRestDay(date: LocalDate): Boolean = (date.dayOfWeek.value % 7) in restWeekdays
+}
 
 data class DayActivity(
     val date: LocalDate,
@@ -26,16 +41,26 @@ data class DayActivity(
 )
 
 data class StreakSummary(
-    val currentStreak: Int,
-    val longestStreak: Int,
-    val bankedFreezes: Int,
-    val freezesUsed: Int,
+    val currentStreak: Int = 0,
+    val longestStreak: Int = 0,
+    val bankedFreezes: Int = 0,
+    val maxFreezes: Int = StreakPolicyMode.STANDARD.maxFreezes,
+    /** Qualified days still needed to earn a freeze, or 0 when no more can be earned. */
+    val daysUntilNextFreeze: Int = 0,
+    val todayQualified: Boolean = false,
+    val todayMinutes: Int = 0,
+    /** Minutes today needs under the rules in force today. */
+    val minDailyMinutes: Int = 15,
+    /** Share of planned days (rest days left out) that counted in the last 30 days. */
+    val consistency30dPct: Int = 0,
 )
 
 object StreakEngine {
-    const val INITIAL_FREEZES = 3
-    const val MAX_FREEZES = 3
-    const val EARN_EVERY_STREAK_DAYS = 7
+    const val MIN_DAILY_MINUTES_FLOOR = 10
+    const val EARN_EVERY_DAYS = 7
+    private const val CONSISTENCY_DAYS = 30L
+
+    private val DEFAULT_RULE = StreakPolicyRule(LocalDate.of(1970, 1, 1), StreakPolicyMode.STANDARD)
 
     fun validateTimezone(tz: String): String {
         return try {
@@ -51,107 +76,93 @@ object StreakEngine {
         return instant.atZone(zone).toLocalDate()
     }
 
-    private fun sundayZeroWeekday(date: LocalDate): Int {
-        // java.time DayOfWeek: MONDAY=1 .. SUNDAY=7 -> convert to 0=Sunday .. 6=Saturday
-        return date.dayOfWeek.value % 7
-    }
-
-    private fun policyForDate(date: LocalDate, rules: List<StreakPolicyRule>): StreakPolicyRule {
-        val sorted = rules.sortedBy { it.effectiveFrom }
-        var active = sorted.firstOrNull() ?: StreakPolicyRule(
-            effectiveFrom = LocalDate.of(1970, 1, 1),
-            mode = StreakPolicyMode.STANDARD,
-            minDailyMinutes = 15,
-        )
-        for (rule in sorted) {
-            if (!rule.effectiveFrom.isAfter(date)) {
-                active = rule
-            }
-        }
-        return active
-    }
+    /** The rules in force on [date]: the latest ones that had started by then. */
+    fun ruleForDate(date: LocalDate, rules: List<StreakPolicyRule>): StreakPolicyRule =
+        rules.filter { !it.effectiveFrom.isAfter(date) }.maxByOrNull { it.effectiveFrom } ?: DEFAULT_RULE
 
     /**
-     * Replays daily session totals chronologically against `streak_policy_history`.
+     * Replays every day since the first one that counted, under the rules in force on that day.
+     *
+     * Freezes start at 0. One is earned for every 7 days that count, and one is spent on each
+     * missed day while the mode allows it. Must give the same numbers as the desktop app
+     * (`derive_stats_with_policy`), because both read the same backups.
      */
     fun computeStreak(
         days: List<DayActivity>,
         today: LocalDate,
         rules: List<StreakPolicyRule> = emptyList(),
-        autoConsumeFreeze: Boolean = true,
-        explicitFreezeDates: Set<LocalDate> = emptySet(),
     ): StreakSummary {
-        val minutesByDate = days.associate { it.date to it.totalMinutes }
-        val allDates = (minutesByDate.keys + explicitFreezeDates).sorted()
-        if (allDates.isEmpty()) {
-            return StreakSummary(0, 0, INITIAL_FREEZES, 0)
-        }
+        val minutesByDate = HashMap<LocalDate, Int>()
+        days.forEach { minutesByDate.merge(it.date, it.totalMinutes, Int::plus) }
+        val sortedRules = rules.sortedBy { it.effectiveFrom }
 
-        val firstDate = allDates.first()
-        var currentStreak = 0
-        var longestStreak = 0
-        var freezes = INITIAL_FREEZES
-        var freezesUsed = 0
-        var hasStarted = false
-        var currentMonth = YearMonth.from(firstDate)
+        fun counts(date: LocalDate, rule: StreakPolicyRule) =
+            (minutesByDate[date] ?: 0) >= rule.requiredMinutes
 
-        var cursor = firstDate
-        while (!cursor.isAfter(today)) {
-            val month = YearMonth.from(cursor)
-            if (month != currentMonth) {
-                freezes = MAX_FREEZES
-                currentMonth = month
+        val todayRule = ruleForDate(today, sortedRules)
+        val base = StreakSummary(
+            maxFreezes = todayRule.mode.maxFreezes,
+            daysUntilNextFreeze = if (todayRule.mode.maxFreezes > 0) EARN_EVERY_DAYS else 0,
+            todayQualified = counts(today, todayRule),
+            todayMinutes = minutesByDate[today] ?: 0,
+            minDailyMinutes = todayRule.requiredMinutes,
+        )
+        val firstDay = minutesByDate.keys
+            .filter { !it.isAfter(today) && counts(it, ruleForDate(it, sortedRules)) }
+            .minOrNull() ?: return base
+
+        var current = 0
+        var longest = 0
+        var banked = 0
+        var progress = 0
+        var missedInARow = 0
+        val consistencyStart = maxOf(today.minusDays(CONSISTENCY_DAYS - 1), firstDay)
+        var plannedDays = 0
+        var countedDays = 0
+
+        var ruleIndex = -1
+        var day = firstDay
+        while (!day.isAfter(today)) {
+            while (ruleIndex + 1 < sortedRules.size && !sortedRules[ruleIndex + 1].effectiveFrom.isAfter(day)) {
+                ruleIndex++
             }
-            val rule = policyForDate(cursor, rules)
-            val mins = minutesByDate[cursor] ?: 0
-            val minRequired = if (rule.mode == StreakPolicyMode.STANDARD) 1 else rule.minDailyMinutes
-            val isQualified = mins >= minRequired
+            val rule = sortedRules.getOrNull(ruleIndex) ?: DEFAULT_RULE
+            val counted = counts(day, rule)
+            val cap = rule.mode.maxFreezes
+            banked = minOf(banked, cap)
+            if (cap == 0) progress = 0
 
-            if (isQualified) {
-                hasStarted = true
-                currentStreak += 1
-                if (currentStreak > longestStreak) {
-                    longestStreak = currentStreak
+            if (counted) {
+                current++
+                longest = maxOf(longest, current)
+                missedInARow = 0
+                if (cap > 0 && ++progress >= EARN_EVERY_DAYS) {
+                    progress = 0
+                    banked = minOf(banked + 1, cap)
                 }
-                if (currentStreak % EARN_EVERY_STREAK_DAYS == 0 && freezes < MAX_FREEZES) {
-                    freezes += 1
-                }
-            } else if (hasStarted && cursor.isBefore(today)) {
-                val isRestDay = rule.mode == StreakPolicyMode.FLEXIBLE &&
-                    sundayZeroWeekday(cursor) in rule.restWeekdays
-                val hasFreeze = (cursor in explicitFreezeDates) ||
-                    (autoConsumeFreeze && rule.mode != StreakPolicyMode.STRICT && freezes > 0)
-
-                if (isRestDay) {
-                    // Rest day preserves streak without consuming a freeze.
-                } else if (hasFreeze && rule.mode != StreakPolicyMode.STRICT && freezes > 0) {
-                    freezes -= 1
-                    freezesUsed += 1
+            } else if (day.isBefore(today) && !rule.isRestDay(day)) {
+                missedInARow++
+                if (current > 0 && missedInARow <= rule.mode.maxBridgeDays && banked > 0) {
+                    banked--
                 } else {
-                    currentStreak = 0
-                    hasStarted = false
+                    current = 0
+                    progress = 0
                 }
             }
 
-            cursor = cursor.plusDays(1)
-        }
-
-        // If today has not been qualified yet, check if yesterday's gap broke the streak
-        val todayRule = policyForDate(today, rules)
-        val todayMins = minutesByDate[today] ?: 0
-        val todayMinReq = if (todayRule.mode == StreakPolicyMode.STANDARD) 1 else todayRule.minDailyMinutes
-        if (todayMins < todayMinReq && currentStreak > 0 && allDates.last().isBefore(today)) {
-            val gapDays = ChronoUnit.DAYS.between(allDates.last(), today)
-            if (gapDays > 1L) {
-                // Already handled day-by-day above up to yesterday
+            if (!day.isBefore(consistencyStart) && (counted || !rule.isRestDay(day))) {
+                plannedDays++
+                if (counted) countedDays++
             }
+            day = day.plusDays(1)
         }
 
-        return StreakSummary(
-            currentStreak = currentStreak,
-            longestStreak = longestStreak,
-            bankedFreezes = freezes,
-            freezesUsed = freezesUsed,
+        return base.copy(
+            currentStreak = current,
+            longestStreak = longest,
+            bankedFreezes = banked,
+            daysUntilNextFreeze = if (banked >= base.maxFreezes) 0 else EARN_EVERY_DAYS - progress,
+            consistency30dPct = if (plannedDays == 0) 0 else countedDays * 100 / plannedDays,
         )
     }
 }

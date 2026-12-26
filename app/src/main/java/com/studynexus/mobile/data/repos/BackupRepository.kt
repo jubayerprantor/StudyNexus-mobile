@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.studynexus.core.backup.BackupValidator
 import com.studynexus.core.backup.DesktopBackup
+import com.studynexus.core.schedule.RepeatRule
 import com.studynexus.mobile.data.StudyNexusDatabase
 import com.studynexus.mobile.ui.theme.SnThemePack
 import com.studynexus.mobile.ui.theme.SnThemeValidator
@@ -28,6 +29,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
 
 enum class BackupImportMode {
     MERGE,
@@ -58,9 +61,11 @@ data class BackupImportSummary(
     val schedulesImported: Int = 0,
     val oneOffTasksImported: Int = 0,
     val calendarSourcesImported: Int = 0,
+    val rowsUpdated: Int = 0,
 ) {
     fun format(): String =
-        "$roadmapsImported roadmaps · $topicsImported topics · $sessionsImported sessions · $schedulesImported schedules · $oneOffTasksImported tasks"
+        "$roadmapsImported roadmaps · $topicsImported topics · $sessionsImported sessions · $schedulesImported schedules · $oneOffTasksImported tasks" +
+            if (rowsUpdated > 0) " · $rowsUpdated updated" else ""
 }
 
 class BackupRepository(
@@ -95,6 +100,47 @@ class BackupRepository(
     }
 
     companion object {
+        /** Children before parents. */
+        private val USER_TABLES = listOf(
+            "timer_checkpoint",
+            "schedule_completion",
+            "schedule",
+            "one_off_task",
+            "calendar_event",
+            "calendar_source",
+            "session",
+            "freeze_event",
+            "streak_policy_history",
+            "resource",
+            "topic",
+            "milestone",
+            "roadmap",
+            "subject",
+        )
+
+        private val ROADMAP_COMPUTED_KEYS = setOf(
+            "milestones",
+            "resources",
+            "totalMilestones",
+            "completedMilestones",
+            "totalTopics",
+            "completedTopics",
+            "totalMinutes",
+            "total_milestones",
+            "completed_milestones",
+            "total_topics",
+            "completed_topics",
+            "total_minutes",
+        )
+
+        /** Compares instants, since devices may write the same time as `Z` or `+00:00`. */
+        internal fun isLater(incoming: String?, local: String): Boolean {
+            fun instant(raw: String?) = runCatching { OffsetDateTime.parse(raw).toInstant() }.getOrNull()
+            val theirs = instant(incoming) ?: return false
+            val ours = instant(local) ?: return true
+            return theirs > ours
+        }
+
         fun countBackupEntities(backup: DesktopBackup): BackupCounts {
             val topicsCount = backup.roadmaps.sumOf { rmEl ->
                 val obj = rmEl.jsonObject
@@ -221,7 +267,7 @@ class BackupRepository(
             subjects = queryAsCamelJsonObjects(db, "SELECT * FROM subject ORDER BY created_at ASC"),
             roadmaps = roadmaps,
             sessions = queryAsCamelJsonObjects(db, "SELECT * FROM session ORDER BY created_at DESC"),
-            schedules = queryAsCamelJsonObjects(db, "SELECT * FROM schedule ORDER BY created_at ASC"),
+            schedules = queryAsCamelJsonObjects(db, "SELECT * FROM schedule ORDER BY created_at ASC").map(::scheduleForBackup),
             scheduleCompletions = queryAsCamelJsonObjects(db, "SELECT * FROM schedule_completion ORDER BY created_at ASC"),
             oneOffTasks = queryAsCamelJsonObjects(db, "SELECT * FROM one_off_task ORDER BY created_at ASC"),
             calendarSources = queryAsCamelJsonObjects(
@@ -241,19 +287,46 @@ class BackupRepository(
      * Pre-validates JSON, then transactionally inserts/upserts all `studynexus-desktop-1.0` entities.
      * Supports Desktop's nested `RoadmapDetail { roadmap, milestones, resources }` AND flat legacy Mobile exports.
      * Any SQL/schema error rolls back cleanly without partial writes.
+     *
+     * Merge follows desktop: the copy edited last wins, and a tie keeps the local one.
+     * [beforeCommit] runs once everything is in place. If it throws, nothing changes.
      */
     fun importDesktopBackup(
         rawJson: String,
         mode: BackupImportMode,
         syncThemes: Boolean,
         onThemesRestored: (customThemes: List<SnThemePack>, activeTheme: String?) -> Unit = { _, _ -> },
+        beforeCommit: () -> Unit = {},
     ): BackupImportSummary {
         val backup = BackupValidator.parseAndValidate(rawJson)
         val db = dbHelper.writableDatabase
-        val conflictAlg = if (mode == BackupImportMode.REPLACE) {
-            SQLiteDatabase.CONFLICT_REPLACE
-        } else {
-            SQLiteDatabase.CONFLICT_IGNORE
+        val merging = mode == BackupImportMode.MERGE
+        val conflictAlg = if (merging) SQLiteDatabase.CONFLICT_IGNORE else SQLiteDatabase.CONFLICT_REPLACE
+        var rowsUpdated = 0
+        val touchedMilestones = mutableSetOf<String>()
+
+        /** Returns whether the row was added or updated; [onAdded] runs only for a new one. */
+        fun save(
+            table: String,
+            obj: JsonObject,
+            skipKeys: Set<String> = emptySet(),
+            extraValues: Map<String, Any?> = emptyMap(),
+            onAdded: () -> Unit = {},
+        ): Boolean {
+            val values = rowValues(db, table, obj, skipKeys, extraValues)
+            val id = values.getAsString("id")
+            val localUpdatedAt = if (merging && id != null) textOf(db, table, "updated_at", id) else null
+            if (localUpdatedAt == null) {
+                val added = values.size() > 0 && db.insertWithOnConflict(table, null, values, conflictAlg) > 0
+                if (added) onAdded()
+                return added
+            }
+            if (!isLater(values.getAsString("updated_at"), localUpdatedAt)) return false
+            // Updated in place: replacing a parent row would delete its children.
+            values.remove("id")
+            val updated = db.updateWithOnConflict(table, values, "id = ?", arrayOf(id), SQLiteDatabase.CONFLICT_IGNORE) > 0
+            if (updated) rowsUpdated++
+            return updated
         }
 
         var subjectsImported = 0
@@ -268,24 +341,7 @@ class BackupRepository(
         db.beginTransactionNonExclusive()
         try {
             if (mode == BackupImportMode.REPLACE) {
-                listOf(
-                    "timer_checkpoint",
-                    "schedule_completion",
-                    "schedule",
-                    "one_off_task",
-                    "calendar_event",
-                    "calendar_source",
-                    "session",
-                    "freeze_event",
-                    "streak_policy_history",
-                    "resource",
-                    "topic",
-                    "milestone",
-                    "roadmap",
-                    "subject",
-                ).forEach { table ->
-                    db.delete(table, null, null)
-                }
+                USER_TABLES.forEach { db.delete(it, null, null) }
             }
 
             if (backup.settings is JsonObject && mode == BackupImportMode.REPLACE) {
@@ -293,90 +349,72 @@ class BackupRepository(
             }
 
             backup.subjects.forEach { el ->
-                if (insertJsonRow(db, "subject", el.jsonObject, conflictAlg) > 0) subjectsImported++
+                save("subject", el.jsonObject) { subjectsImported++ }
             }
 
             backup.roadmaps.forEach { el ->
                 val obj = el.jsonObject
                 // Desktop wraps roadmap columns inside `obj["roadmap"]`; fall back to flat object for legacy exports.
                 val rmObj = obj["roadmap"]?.takeIf { it is JsonObject }?.jsonObject ?: obj
-                if (insertJsonRow(
-                        db = db,
-                        table = "roadmap",
-                        obj = rmObj,
-                        conflictAlgorithm = conflictAlg,
-                        skipKeys = setOf(
-                            "milestones",
-                            "resources",
-                            "totalMilestones",
-                            "completedMilestones",
-                            "totalTopics",
-                            "completedTopics",
-                            "totalMinutes",
-                            "total_milestones",
-                            "completed_milestones",
-                            "total_topics",
-                            "completed_topics",
-                            "total_minutes",
-                        ),
-                    ) > 0
-                ) {
-                    roadmapsImported++
-                }
+                save("roadmap", rmObj, skipKeys = ROADMAP_COMPUTED_KEYS) { roadmapsImported++ }
 
                 obj["milestones"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { msEl ->
                     val msObj = msEl.jsonObject
-                    if (insertJsonRow(
-                            db = db,
-                            table = "milestone",
-                            obj = msObj,
-                            conflictAlgorithm = conflictAlg,
-                            skipKeys = setOf("topics", "loggedMinutes", "logged_minutes"),
-                        ) > 0
-                    ) {
+                    val msChanged = save("milestone", msObj, skipKeys = setOf("topics", "loggedMinutes", "logged_minutes")) {
                         milestonesImported++
                     }
+                    if (msChanged) text(msObj, "id")?.let(touchedMilestones::add)
+
                     msObj["topics"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { tEl ->
                         val tObj = tEl.jsonObject
                         val resourcesJsonVal = when {
                             tObj["resources"] is JsonArray -> tObj["resources"]!!.toString()
-                            tObj["resourcesJson"] is JsonPrimitive -> tObj["resourcesJson"]!!.jsonPrimitive.content
-                            tObj["resources_json"] is JsonPrimitive -> tObj["resources_json"]!!.jsonPrimitive.content
-                            else -> "[]"
+                            else -> text(tObj, "resourcesJson", "resources_json") ?: "[]"
                         }
-                        if (insertJsonRow(
-                                db = db,
-                                table = "topic",
-                                obj = tObj,
-                                conflictAlgorithm = conflictAlg,
-                                skipKeys = setOf("resources", "loggedMinutes", "logged_minutes", "resourcesJson", "resources_json"),
-                                extraValues = mapOf("resources_json" to resourcesJsonVal),
-                            ) > 0
-                        ) {
-                            topicsImported++
+                        val previousMilestone = text(tObj, "id")?.let { textOf(db, "topic", "milestone_id", it) }
+                        val topicChanged = save(
+                            "topic",
+                            tObj,
+                            skipKeys = setOf("resources", "loggedMinutes", "logged_minutes", "resourcesJson", "resources_json"),
+                            extraValues = mapOf("resources_json" to resourcesJsonVal),
+                        ) { topicsImported++ }
+                        if (topicChanged) {
+                            text(tObj, "milestoneId", "milestone_id")?.let(touchedMilestones::add)
+                            previousMilestone?.let(touchedMilestones::add)
                         }
                     }
                 }
 
                 obj["resources"]?.takeIf { it is JsonArray }?.jsonArray?.forEach { rEl ->
-                    insertJsonRow(db, "resource", rEl.jsonObject, conflictAlg)
+                    val resource = rEl.jsonObject
+                    if (normalizeSafeHttpUrl(text(resource, "url").orEmpty()) != null) save("resource", resource)
                 }
             }
 
-            backup.sessions.forEach { el ->
-                if (insertJsonRow(db, "session", el.jsonObject, conflictAlg) > 0) sessionsImported++
-            }
+            // Only a merge can mix topics from two sides. A replaced database is restored exactly as saved.
+            if (merging) touchedMilestones.forEach { refreshMilestoneStatus(db, it) }
+
+            backup.sessions.forEach { el -> save("session", el.jsonObject) { sessionsImported++ } }
             backup.schedules.forEach { el ->
-                if (insertJsonRow(db, "schedule", el.jsonObject, conflictAlg) > 0) schedulesImported++
+                val schedule = el.jsonObject
+                save(
+                    "schedule",
+                    schedule,
+                    skipKeys = setOf("repeat", "skippedDates"),
+                    extraValues = repeatColumns(db, schedule),
+                ) { schedulesImported++ }
             }
             backup.scheduleCompletions.forEach { el ->
                 insertJsonRow(db, "schedule_completion", el.jsonObject, conflictAlg)
             }
-            backup.oneOffTasks.forEach { el ->
-                if (insertJsonRow(db, "one_off_task", el.jsonObject, conflictAlg) > 0) oneOffTasksImported++
-            }
+            backup.oneOffTasks.forEach { el -> save("one_off_task", el.jsonObject) { oneOffTasksImported++ } }
             backup.calendarSources.forEach { el ->
-                if (insertJsonRow(db, "calendar_source", el.jsonObject, conflictAlg) > 0) calendarSourcesImported++
+                val source = el.jsonObject
+                val readable = text(source, "rawIcs", "raw_ics")?.contains("BEGIN:VCALENDAR", ignoreCase = true) == true
+                val localFeed = text(source, "id")?.let { textOf(db, "calendar_source", "raw_ics", it) }
+                // Never swap a working local feed for a missing or unreadable one.
+                val skipKeys = if (!readable && localFeed != null) setOf("rawIcs", "raw_ics") else emptySet()
+                save("calendar_source", source, skipKeys) { calendarSourcesImported++ }
             }
             backup.freezeEvents.forEach { el ->
                 insertJsonRow(db, "freeze_event", el.jsonObject, conflictAlg)
@@ -425,6 +463,7 @@ class BackupRepository(
                 }
             }
 
+            beforeCommit()
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -460,36 +499,20 @@ class BackupRepository(
             schedulesImported = schedulesImported,
             oneOffTasksImported = oneOffTasksImported,
             calendarSourcesImported = calendarSourcesImported,
+            rowsUpdated = rowsUpdated,
         )
     }
 
-    fun clearAllLocalData() {
+    /** [beforeCommit] runs last. If it throws, nothing is cleared. */
+    fun clearAllLocalData(beforeCommit: () -> Unit = {}) {
         val db = dbHelper.writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            listOf(
-                "timer_checkpoint",
-                "schedule_completion",
-                "schedule",
-                "one_off_task",
-                "calendar_event",
-                "calendar_source",
-                "session",
-                "freeze_event",
-                "streak_policy_history",
-                "resource",
-                "topic",
-                "milestone",
-                "roadmap",
-                "subject",
-            ).forEach { table ->
-                db.delete(table, null, null)
-            }
+            USER_TABLES.forEach { db.delete(it, null, null) }
             val now = Instant.now().toString()
             val cv = ContentValues().apply {
                 putNull("name")
                 putNull("nickname")
-                put("timezone", "UTC")
                 put("time_format", "12h")
                 put("default_timer_style", "focus")
                 put("focus_duration_mins", 25)
@@ -508,6 +531,7 @@ class BackupRepository(
                 put("updated_at", now)
             }
             db.update("settings", cv, "singleton_guard = 1", null)
+            beforeCommit()
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -553,6 +577,18 @@ class BackupRepository(
         skipKeys: Set<String> = emptySet(),
         extraValues: Map<String, Any?> = emptyMap(),
     ): Long {
+        val values = rowValues(db, table, obj, skipKeys, extraValues)
+        if (values.size() == 0) return -1L
+        return db.insertWithOnConflict(table, null, values, conflictAlgorithm)
+    }
+
+    private fun rowValues(
+        db: SQLiteDatabase,
+        table: String,
+        obj: JsonObject,
+        skipKeys: Set<String>,
+        extraValues: Map<String, Any?>,
+    ): ContentValues {
         val cols = getTableColumns(db, table)
         val values = ContentValues()
         for ((rawKey, el) in obj) {
@@ -576,8 +612,90 @@ class BackupRepository(
                 is Double -> values.put(col, v)
             }
         }
-        if (values.size() == 0) return -1L
-        return db.insertWithOnConflict(table, null, values, conflictAlgorithm)
+        return values
+    }
+
+    /** One text column of a local row, or null if there is no such row. */
+    private fun textOf(db: SQLiteDatabase, table: String, column: String, id: String): String? =
+        db.rawQuery("SELECT $column FROM $table WHERE id = ?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+
+    private fun text(obj: JsonObject, vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { (obj[it] as? JsonPrimitive)?.contentOrNull }
+
+    /** Desktop stores a repeat as `{unit, every, until}`, and both keys are always written. */
+    private fun scheduleForBackup(row: JsonObject): JsonObject {
+        val columns = setOf("repeatUnit", "repeatEvery", "repeatUntil", "skippedDates")
+        val unit = row["repeatUnit"]
+        val every = row["repeatEvery"]
+        val repeat = if (unit == null || unit is JsonNull || every == null || every is JsonNull) {
+            JsonNull
+        } else {
+            JsonObject(mapOf("unit" to unit, "every" to every, "until" to (row["repeatUntil"] ?: JsonNull)))
+        }
+        val skipped = runCatching { json.parseToJsonElement(text(row, "skippedDates") ?: "[]").jsonArray }
+            .getOrDefault(JsonArray(emptyList()))
+        return JsonObject(row.filterKeys { it !in columns } + mapOf("repeat" to repeat, "skippedDates" to skipped))
+    }
+
+    /**
+     * The repeat and skipped dates of a routine in a backup. A missing key means the app that wrote it
+     * cannot store them, so the local values stay. A repeat from another start date does not.
+     */
+    private fun repeatColumns(db: SQLiteDatabase, schedule: JsonObject): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        val date = text(schedule, "date")
+        val localDate = text(schedule, "id")?.let { textOf(db, "schedule", "date", it) }
+        if ("repeat" in schedule || date != localDate) {
+            val repeat = schedule["repeat"] as? JsonObject
+            val unit = repeat?.let { text(it, "unit") }
+            val every = (repeat?.get("every") as? JsonPrimitive)?.longOrNull
+            val until = repeat?.let { text(it, "until") }
+            val start = date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            // A repeat this version cannot read leaves the routine on its first date.
+            val valid = start != null && RepeatRule.parse(start, unit, every, until) != null
+            out["repeat_unit"] = unit.takeIf { valid }
+            out["repeat_every"] = every.takeIf { valid }
+            out["repeat_until"] = until.takeIf { valid }
+        }
+        (schedule["skippedDates"] as? JsonArray)?.let { out["skipped_dates"] = it.toString() }
+        return out
+    }
+
+    /**
+     * Derives a milestone's status from its topics after a merge. Leaves `updated_at` alone: a merge
+     * is not an edit, and a fresh timestamp would beat real edits in later merges.
+     */
+    private fun refreshMilestoneStatus(db: SQLiteDatabase, milestoneId: String) {
+        db.execSQL(
+            """
+            WITH stats AS (
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(done), 0) AS done,
+                       MAX(COALESCE(completed_at, updated_at)) AS last_done
+                FROM topic WHERE milestone_id = ?1
+            ), next AS (
+                SELECT CASE
+                           WHEN done = total THEN 'completed'
+                           WHEN done > 0 THEN 'partial'
+                           WHEN (SELECT status FROM milestone WHERE id = ?1) = 'missed' THEN 'missed'
+                           ELSE 'pending'
+                       END AS status,
+                       last_done
+                FROM stats
+            )
+            UPDATE milestone
+            SET status = (SELECT status FROM next),
+                completed_at = CASE
+                    WHEN (SELECT status FROM next) = 'completed'
+                        THEN COALESCE(completed_at, (SELECT last_done FROM next))
+                    ELSE NULL
+                END
+            WHERE id = ?1 AND (SELECT total FROM stats) > 0
+            """.trimIndent(),
+            arrayOf(milestoneId),
+        )
     }
 
     private fun putJsonElement(values: ContentValues, col: String, el: JsonElement) {
