@@ -2,6 +2,14 @@
 
 The Android companion to **[StudyNexus](https://www.studynexus.app/)**: a focus timer, roadmaps, a timetable and study statistics in one calm app. It works offline and needs no account. It opens the same backups and themes as [StudyNexus Desktop](https://github.com/jubayerprantor/StudyNexus).
 
+<p align="center">
+  <img src=".github/assets/today-dark.png" width="24%" alt="Today: the focus timer with today's classes and tasks below it, in the dark theme">
+  <img src=".github/assets/roadmap-dark.png" width="24%" alt="A roadmap with its milestones and topics, some of them finished">
+  <img src=".github/assets/timetable-light.png" width="24%" alt="Timetable: a week with a day's classes and study blocks, in the light theme">
+  <img src=".github/assets/analytics-light.png" width="24%" alt="Analytics: study hours, streak and a map of active days">
+</p>
+<p align="center"><sub>The real app with sample data. Dark and light themes are built in, and you can add your own.</sub></p>
+
 ---
 
 ## What it does

@@ -255,23 +255,26 @@ fun AnalyticsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     ActivityChart(stats, heatRange.weeks, settings.dailyGoalMinutes)
                     Spacer(modifier = Modifier.height(12.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Active days (30d)", fontSize = 12.sp, color = tokens.textMuted)
                             Text("${stats.activeDaysLast30} / 30", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary, style = MaterialTheme.typography.bodySmall.tabularNums())
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(modifier = Modifier.weight(0.9f)) {
                             Text("Best month", fontSize = 12.sp, color = tokens.textMuted)
                             val bestMonth = stats.minutesByMonth.maxByOrNull { it.value }
                             Text(
-                                text = if (bestMonth != null) "${bestMonth.key.format(MONTH)} (${hours(bestMonth.value)})" else "—",
+                                text = bestMonth?.let { (month, minutes) ->
+                                    val name = month.format(MONTH).let { if (month.year == stats.today.year) it.substringBefore(' ') else it }
+                                    "$name (${hours(minutes)})"
+                                } ?: "—",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.textPrimary,
                                 style = MaterialTheme.typography.bodySmall.tabularNums(),
                             )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
+                        Column(modifier = Modifier.weight(1.1f)) {
                             Text("Consistency (30d)", fontSize = 12.sp, color = tokens.textMuted)
                             Text("${streak.consistency30dPct}%", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.accent, style = MaterialTheme.typography.bodySmall.tabularNums())
                         }
