@@ -7,7 +7,10 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.studynexus.mobile.data.StudyNexusAppContainer
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Call before opening the app in a test. */
 internal fun prepareDevice() {
@@ -15,13 +18,7 @@ internal fun prepareDevice() {
     val context = instrumentation.targetContext
     if (Build.FINGERPRINT == "robolectric") {
         // On the build machine all tests share one process, but each gets a new, empty device.
-        val instance = StudyNexusAppContainer::class.java.getDeclaredField("instance").apply { isAccessible = true }
-        instance.get(null)?.let { old ->
-            // Otherwise it goes on using the earlier test's database.
-            val scope = StudyNexusAppContainer::class.java.getDeclaredField("appScope").apply { isAccessible = true }.get(old)
-            (scope as CoroutineScope).cancel()
-        }
-        instance.set(null, null)
+        stopApp()
         // Not on the class path of the phone's tests, so it is looked up by name.
         val granter = Class.forName("org.robolectric.android.internal.LocalPermissionGranter").getDeclaredConstructor().newInstance()
         granter.javaClass.getMethod("addPermissions", Array<String>::class.java)
@@ -32,4 +29,17 @@ internal fun prepareDevice() {
         // Android asks the user first. The question would cover the app, so answer it up front.
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
     }
+}
+
+/**
+ * Call after a test that opened the app. On the build machine the database closes with the test, so work the app
+ * still does in the background has to end first. A phone keeps the app as it is.
+ */
+internal fun stopApp() {
+    if (Build.FINGERPRINT != "robolectric") return
+    val instance = StudyNexusAppContainer::class.java.getDeclaredField("instance").apply { isAccessible = true }
+    val app = instance.get(null) ?: return
+    val scope = StudyNexusAppContainer::class.java.getDeclaredField("appScope").apply { isAccessible = true }.get(app)
+    runBlocking { withTimeoutOrNull(5_000) { (scope as CoroutineScope).coroutineContext[Job]?.cancelAndJoin() } }
+    instance.set(null, null)
 }

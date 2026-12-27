@@ -4,27 +4,30 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - '**.md'
-      - '**.MD'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.github/assets/**'
-      - '.github/workflows/discord-release.yml'
-      - '.github/workflows/android-release.yml'
+    # Only files that end up in the app or its tests. Docs, pictures, the license and other workflows don't start a build.
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/ci.yml'
+      - '!**.md'
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**.md'
-      - '**.MD'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.github/assets/**'
-      - '.github/workflows/discord-release.yml'
-      - '.github/workflows/android-release.yml'
+    paths:
+      - 'app/**'
+      - 'core/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/ci.yml'
+      - '!**.md'
 
 jobs:
   test-and-compile:

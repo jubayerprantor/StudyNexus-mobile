@@ -39,6 +39,8 @@ class ReadmePicturesTest {
             prepareDevice()
             addSampleData()
         }
+
+        override fun after() = stopApp()
     }
 
     @get:Rule(order = 1)

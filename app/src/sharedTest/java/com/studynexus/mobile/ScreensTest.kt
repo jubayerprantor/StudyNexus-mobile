@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
 import android.view.View
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -44,6 +46,8 @@ class ScreensTest {
     @get:Rule(order = 0)
     val prepare = object : ExternalResource() {
         override fun before() = prepareDevice()
+
+        override fun after() = stopApp()
     }
 
     @get:Rule(order = 1)
@@ -404,8 +408,22 @@ class ScreensTest {
         waitForText(text)
         val nodes = compose.onAllNodesWithText(text)
         val shown = nodes.fetchSemanticsNodes().indices.first { nodes[it].isDisplayed() }
+        waitUntilStill(nodes[shown])
         nodes[shown].performClick()
         compose.waitForIdle()
+    }
+
+    /** On a slow phone a menu can still be sliding in, and a tap would land beside it. */
+    private fun waitUntilStill(node: SemanticsNodeInteraction) {
+        if (Build.FINGERPRINT == "robolectric") return
+        fun position() = runCatching { node.fetchSemanticsNode().positionInWindow }.getOrNull()
+        var last = position()
+        repeat(20) {
+            Thread.sleep(100)
+            val next = position()
+            if (next == last) return
+            last = next
+        }
     }
 
     private fun openScreen(button: String, label: String, picture: String) {
@@ -427,9 +445,14 @@ class ScreensTest {
     }
 
     private fun waitForText(text: String) {
-        compose.waitUntil("\"$text\" is on screen", 15_000) {
-            val nodes = compose.onAllNodesWithText(text)
-            nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
+        try {
+            compose.waitUntil("\"$text\" is on screen", 15_000) {
+                val nodes = compose.onAllNodesWithText(text)
+                nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() }
+            }
+        } catch (e: ComposeTimeoutException) {
+            savePicture("failed-${text.filter { it.isLetterOrDigit() }}")
+            throw e
         }
     }
 
