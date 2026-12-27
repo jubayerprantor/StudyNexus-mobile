@@ -251,6 +251,10 @@ class ScreensTest {
             tapText("Botany")
             waitForNode(hasContentDescription("Mark Roots not done"))
             press(hasContentDescription("Mark Leaves done"))
+            // The offer makes the row taller and moves the next one down.
+            waitForNode(hasContentDescription("Mark Leaves not done"))
+            waitForNode(hasText("Add time"))
+            compose.waitForIdle()
             press(hasContentDescription("Mark Seeds done"))
             waitForNode(hasText("2 completed"))
             press(hasText("Add time"))
@@ -379,6 +383,11 @@ class ScreensTest {
 
             scrollTo(hasText("Check for updates"))
             savePicture("33-about")
+            val prefs = StudyNexusAppContainer.get(InstrumentationRegistry.getInstrumentation().targetContext).localPrefs
+            press(hasText("Tell me about new versions"))
+            compose.waitUntil("it is off", 5_000) { !prefs.flow.value.updateNotificationsEnabled }
+            press(hasText("Tell me about new versions"))
+            compose.waitUntil("it is on again", 5_000) { prefs.flow.value.updateNotificationsEnabled }
             tapText("Focus")
             press(hasText("Block other apps and mute alerts"))
             compose.waitUntil("strict focus is on", 15_000) { repo.settingsFlow.value.strictFocus }

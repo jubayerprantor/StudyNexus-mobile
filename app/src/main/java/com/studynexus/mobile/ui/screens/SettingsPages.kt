@@ -50,6 +50,7 @@ import com.studynexus.mobile.data.repos.SettingsRepository
 import com.studynexus.mobile.data.userMessage
 import com.studynexus.mobile.sync.UpdateCheckResult
 import com.studynexus.mobile.sync.UpdateChecker
+import com.studynexus.mobile.sync.UpdateNotifier
 import com.studynexus.mobile.timer.DailyReminderReceiver
 import com.studynexus.mobile.timer.StrictFocusBlocker
 import com.studynexus.mobile.timer.StudyReminderScheduler
@@ -119,7 +120,7 @@ internal fun PlainButton(
 }
 
 @Composable
-internal fun GeneralSettings(settings: AppSettings, save: ((AppSettings) -> AppSettings) -> Unit) {
+internal fun GeneralSettings(settings: AppSettings, save: ((AppSettings) -> AppSettings) -> Unit, localPrefs: LocalPrefs) {
     val context = LocalContext.current
     SettingsGroup("Profile") {
         TextSetting("Name", settings.name) { name -> save { it.copy(name = name) } }
@@ -149,7 +150,7 @@ internal fun GeneralSettings(settings: AppSettings, save: ((AppSettings) -> AppS
             }
         }
     }
-    AboutSettings()
+    AboutSettings(localPrefs)
     SettingsGroup("Your data") {
         SettingsNote("Your study data stays on this phone. No account and no tracking.")
         SettingRow("Privacy", "Read") { openLink(context, "$PHONE_CODE/blob/main/docs/SYNC_AND_PRIVACY.md") }
@@ -165,10 +166,11 @@ internal fun GeneralSettings(settings: AppSettings, save: ((AppSettings) -> AppS
 }
 
 @Composable
-private fun AboutSettings() {
+private fun AboutSettings(localPrefs: LocalPrefs) {
     val context = LocalContext.current
     val tokens = LocalStudyNexusTokens.current
     val scope = rememberCoroutineScope()
+    val prefs by localPrefs.flow.collectAsState()
     var isChecking by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Result<UpdateCheckResult>?>(null) }
     val update = result?.getOrNull()?.takeIf { it.hasUpdate }
@@ -186,6 +188,10 @@ private fun AboutSettings() {
             valueColor = if (update != null) tokens.accent else tokens.textSecondary,
         )
         result?.exceptionOrNull()?.let { SettingsNote(it.userMessage(), tokens.textMuted) }
+        SwitchSetting("Tell me about new versions", prefs.updateNotificationsEnabled) { on ->
+            localPrefs.update { it.copy(updateNotificationsEnabled = on) }
+            UpdateNotifier.schedule(context, on)
+        }
         Spacer(modifier = Modifier.height(12.dp))
         PlainButton(
             if (update != null) "Open the download page" else "Check for updates",

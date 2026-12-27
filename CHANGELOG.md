@@ -12,6 +12,7 @@ The first release candidate. It comes straight after 0.1.0-beta.2.
 - **Topic search** when you choose what to study.
 - **Roadmap export**, either as a fresh copy or with your progress, and a pace for each roadmap in Analytics.
 - **Reminders** for study blocks and timed tasks, and one for days when you haven't reached your minimum yet.
+- **New versions:** the app looks for one about once a day and tells you once. Tap the notification to open the download page. You can turn this off in Settings → General.
 
 ### Changed
 - **Look:** the default dark and light colors now match the desktop app, with the same Inter and JetBrains Mono fonts. Thin lines replace most boxes, and small text is larger.

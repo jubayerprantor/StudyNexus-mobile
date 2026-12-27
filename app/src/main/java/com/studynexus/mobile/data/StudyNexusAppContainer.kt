@@ -13,6 +13,7 @@ import com.studynexus.mobile.data.repos.TodayRepository
 import com.studynexus.mobile.sync.AutoBackupManager
 import com.studynexus.mobile.sync.GDriveSync
 import com.studynexus.mobile.sync.IcsAutoRefreshManager
+import com.studynexus.mobile.sync.UpdateNotifier
 import com.studynexus.mobile.timer.DailyReminderReceiver
 import com.studynexus.mobile.timer.StudyReminderScheduler
 import com.studynexus.mobile.timer.TimerController
@@ -48,6 +49,7 @@ class StudyNexusAppContainer private constructor(appContext: Context) {
 
     init {
         IcsAutoRefreshManager.ensurePeriodicScheduled(appContext)
+        UpdateNotifier.schedule(appContext, localPrefs.flow.value.updateNotificationsEnabled)
         appScope.launch(Dispatchers.IO) {
             // Android drops alarms when it force-stops an app, so set them again on every start.
             val prefs = localPrefs.flow.value

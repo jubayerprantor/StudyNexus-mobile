@@ -16,6 +16,7 @@ data class LocalAppPrefs(
     val autoBackupDriveMode: String = "off", // "off" | "after_session" | "daily"
     val localBackupTreeUri: String? = null,
     val localBackupAuto: Boolean = false,
+    val updateNotificationsEnabled: Boolean = true,
 )
 
 class LocalPrefs(context: Context) {
@@ -35,6 +36,7 @@ class LocalPrefs(context: Context) {
         autoBackupDriveMode = prefs.getString(KEY_DRIVE_AUTO_MODE, "off") ?: "off",
         localBackupTreeUri = prefs.getString(KEY_LOCAL_TREE_URI, null),
         localBackupAuto = prefs.getBoolean(KEY_LOCAL_AUTO, false),
+        updateNotificationsEnabled = prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS, true),
     )
 
     fun update(transform: (LocalAppPrefs) -> LocalAppPrefs) {
@@ -50,6 +52,7 @@ class LocalPrefs(context: Context) {
             .putString(KEY_DRIVE_AUTO_MODE, next.autoBackupDriveMode)
             .putString(KEY_LOCAL_TREE_URI, next.localBackupTreeUri)
             .putBoolean(KEY_LOCAL_AUTO, next.localBackupAuto)
+            .putBoolean(KEY_UPDATE_NOTIFICATIONS, next.updateNotificationsEnabled)
             .apply()
         _flow.value = next
     }
@@ -84,6 +87,12 @@ class LocalPrefs(context: Context) {
         prefs.edit().putStringSet(KEY_FIRED_REMINDERS, updated).apply()
     }
 
+    /** The newest version the user was told about. */
+    fun getLastNotifiedUpdate(): String? = prefs.getString(KEY_LAST_NOTIFIED_UPDATE, null)
+    fun setLastNotifiedUpdate(tag: String?) {
+        prefs.edit().putString(KEY_LAST_NOTIFIED_UPDATE, tag).apply()
+    }
+
     fun wasNotificationPermissionAsked(): Boolean = prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)
     fun markNotificationPermissionAsked() {
         prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
@@ -105,6 +114,8 @@ class LocalPrefs(context: Context) {
 
     companion object {
         private const val KEY_SHOW_STREAK = "show_streak_and_freezes"
+        private const val KEY_UPDATE_NOTIFICATIONS = "update_notifications_enabled"
+        private const val KEY_LAST_NOTIFIED_UPDATE = "last_notified_update"
         private const val KEY_CHIME = "chime_enabled"
         private const val KEY_VIBRATE = "vibrate_enabled"
         private const val KEY_REMINDER_ON = "daily_reminder_enabled"

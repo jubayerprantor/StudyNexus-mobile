@@ -41,4 +41,5 @@ Changes save by themselves.
 - **Streaks:** stricter rules start today, looser ones tomorrow.
 - **Reminders:** before classes and events (5, 10 or 15 minutes), for tasks and study blocks, and when today's minimum isn't met. They are set again after a restart.
 - **Backups** use the same format as [StudyNexus Desktop](https://github.com/jubayerprantor/StudyNexus). See [Sync and privacy](docs/SYNC_AND_PRIVACY.md).
+- **New versions:** the app looks for one about once a day and notifies you once. You download and install it yourself.
 - **Undo** is offered for 8 seconds after you delete something.

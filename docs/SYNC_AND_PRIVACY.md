@@ -16,7 +16,7 @@ This page describes version `0.1.0-rc.1`. Older versions kept the Google Drive s
 | :--- | :--- |
 | Google Drive | Only after you connect it |
 | Calendar links | When you add one, and about every hour after that |
-| GitHub | When you press **Check for updates** |
+| GitHub | About once a day, to look for a new version, and when you press **Check for updates**. Nothing about you or your studying is sent. You can turn the daily check off in Settings → General. |
 
 Anything you open, such as a resource link, goes to your browser.
 

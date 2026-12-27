@@ -95,7 +95,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 when (SettingsTab.entries[page]) {
-                    SettingsTab.GENERAL -> GeneralSettings(settings, save)
+                    SettingsTab.GENERAL -> GeneralSettings(settings, save, localPrefs)
                     SettingsTab.FOCUS -> FocusSettings(settings, save, localPrefs)
                     SettingsTab.LOOK -> LookSettings(themePackRepo)
                     SettingsTab.STREAKS -> StreakSettings(settings, settingsRepo, localPrefs)
