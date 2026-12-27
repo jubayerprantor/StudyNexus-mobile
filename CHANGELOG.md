@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-rc.1 (not released yet)
+## 0.1.0-rc.1 (2026-12-27)
 
 The first release candidate. It comes straight after 0.1.0-beta.2.
 

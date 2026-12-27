@@ -10,6 +10,8 @@ The Android companion to **[StudyNexus](https://www.studynexus.app/)**: a focus 
 </p>
 <p align="center"><sub>The real app with sample data. Dark and light themes are built in, and you can add your own.</sub></p>
 
+<p align="center"><b><a href="https://github.com/jubayerprantor/StudyNexus-mobile/releases/latest">⬇ Download for Android</a></b> · <a href="#install-on-android">How to install</a></p>
+
 ---
 
 ## What it does
@@ -24,11 +26,52 @@ More: [Features](FEATURES.md) · [Sync and privacy](docs/SYNC_AND_PRIVACY.md) ·
 
 ---
 
-## Installing on Android (Free GitHub Releases)
+## Install on Android
 
-1. Open the **[Releases](https://github.com/jubayerprantor/StudyNexus-mobile/releases)** page and download `StudyNexus-Mobile-v*.apk`.
-2. Tap the `.apk` file on your Android phone and allow installing from your browser/files app if prompted.
-3. Your study data stays on your phone unless you save a backup somewhere else.
+You need **Android 8 or newer**. The app is free and needs no account.
+
+**[⬇ Download the latest version](https://github.com/jubayerprantor/StudyNexus-mobile/releases/latest)**: open **Assets** at the bottom and tap the file ending in `.apk`.
+
+1. **Open the downloaded file** from your browser's downloads or your Files app.
+2. **Allow the install if Android asks.** Tap **Settings**, turn on **Allow from this source**, and go back. You can turn it off again afterwards.
+3. **If Google Play Protect appears, tap "Scan app".** See below for why it asks.
+4. **Tap Install**, then open StudyNexus.
+5. **Allow notifications** if you want the timer, reminders and news of new versions.
+
+### What you may see
+
+| Message | What it means | What to do |
+| :-- | :-- | :-- |
+| **App scan recommended**<br>"Play Protect hasn't seen this app before" | StudyNexus isn't on Google Play, so each new version is unknown to Google at first. It doesn't mean that something was found. | Tap **Scan app**, wait for the result, then install. |
+| **Your phone isn't allowed to install unknown apps from this source** | Android asks once for each app that you install from, such as your browser. | Tap **Settings** and turn on **Allow from this source**. |
+| **App not installed**, or a **package conflict** | The StudyNexus on your phone was signed with a different key, for example because you built it yourself. | Save a backup file in **Settings → Backup**. Then uninstall, install again and restore it. |
+
+If a scan says that the app is **harmful**, don't install it. Check that you downloaded it from this page, and [tell us](https://github.com/jubayerprantor/StudyNexus-mobile/issues).
+
+### Updating
+
+Install the new version **over** the old one. **Don't uninstall first**, because that deletes your study data. From `0.1.0-rc.1` on, the app tells you when a new version is out.
+
+**On beta 2?** Its update check says you're up to date even though there is a newer version. Download it once from the link above.
+
+Your study data stays on your phone unless you save a backup somewhere else.
+
+<details>
+<summary>Check that an APK is really ours</summary>
+
+Every official APK is signed with the same key. With the Android SDK build tools:
+
+```
+apksigner verify --print-certs StudyNexus-Mobile-v0.1.0-rc.1.apk
+```
+
+The SHA-256 digest of the certificate should be:
+
+```
+58cb7cca67ccb73ff15ecf7b81ed39df5d3492d850357a72e681b82d9667a55d
+```
+
+</details>
 
 ## Why is there no iOS version?
 
