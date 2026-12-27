@@ -1,5 +1,7 @@
 # StudyNexus Mobile features
 
+This guide describes version `0.1.0-rc.1`. See the [changelog](CHANGELOG.md) for what is new since `0.1.0-beta.2`.
+
 ## Today and the timer
 - **Three modes:** Focus (one block), Pomodoro (focus and break rounds) and Continuous (counts up). From one hour on, the clock shows hours.
 - **Choose what to study:** tap the line above the clock to search your topics, or type your own title.

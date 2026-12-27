@@ -2,6 +2,8 @@
 
 ## 0.1.0-rc.1 (not released yet)
 
+The first release candidate. It comes straight after 0.1.0-beta.2.
+
 **Your streak number may go down after this update.** Streaks now follow the same rules as the desktop app: a day counts only when you reach your daily minutes, and a freeze covers a missed day only when you really had one. No study time is changed or lost.
 
 ### New

@@ -9,6 +9,8 @@ Security fixes are applied to the latest release on `main`. Please update to the
 | Latest release | Yes |
 | Older releases | No |
 
+The sections below describe `v0.1.0-rc.1`, which follows `v0.1.0-beta.2`.
+
 ## Architecture & Security Model
 
 - **Local-First Storage:** Study data is stored locally in SQLite inside Android's private app storage. StudyNexus Mobile has no telemetry, analytics servers, or user accounts.

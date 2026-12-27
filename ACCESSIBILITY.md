@@ -1,6 +1,6 @@
 # Accessibility Statement
 
-StudyNexus Mobile aims to be usable, legible, and comfortable across both dark and light themes, phones, and tablets.
+StudyNexus Mobile aims to be usable, legible, and comfortable across both dark and light themes, phones, and tablets. This page describes version `0.1.0-rc.1`.
 
 ## Current Commitments
 

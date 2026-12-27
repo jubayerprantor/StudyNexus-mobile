@@ -1,5 +1,7 @@
 # Sync and privacy
 
+This page describes version `0.1.0-rc.1`. Older versions kept the Google Drive sign-in unencrypted in the app's private storage.
+
 ## What stays where
 
 - **On your phone:** your study data is in the app's private storage. There is no StudyNexus account, server, tracking or advertising.

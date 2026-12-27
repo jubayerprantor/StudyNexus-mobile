@@ -27,7 +27,7 @@ All contributions to `main` must respect these core principles:
    ```
 
 3. **Screens:** `ScreensTest` opens every screen on your computer, and the same test runs on a phone. Update it when you change a label. To see the screens, add `"-Ppictures=build/pictures"`.
-4. **Users notice it?** Add a line to [CHANGELOG.md](CHANGELOG.md).
+4. **Users notice it?** Add a line to [CHANGELOG.md](CHANGELOG.md), under the version that isn't released yet (now `0.1.0-rc.1`).
 
 ## License
 

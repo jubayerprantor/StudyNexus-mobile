@@ -1,3 +1,4 @@
+# Every library and plugin version is set here. The build files refer to these names.
 [versions]
 agp = "8.7.3"
 kotlin = "2.0.21"
