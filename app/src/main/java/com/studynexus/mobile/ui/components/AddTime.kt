@@ -87,9 +87,10 @@ class TickedTopics(
             val next = Ticked(joined?.id ?: ++lastId, topic, joined?.topics.orEmpty().filter { it.topicId != topic.topicId } + topic)
             byRoadmap = byRoadmap + (topic.roadmapId to next)
         }
+        // Right away, or a topic that is quickly ticked again would be forgotten too.
+        if (!done) forget(topic)
         scope.launch {
             runCatching { setDone(topic.topicId, done) }
-                .onSuccess { if (!done) forget(topic) }
                 .onFailure {
                     if (done) forget(topic)
                     onError(it)
