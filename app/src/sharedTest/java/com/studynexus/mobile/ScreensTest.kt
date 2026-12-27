@@ -84,6 +84,7 @@ class ScreensTest {
         openScreen("Settings", "Look", "8-settings")
         compose.onAllNodesWithText("Streaks").onFirst().performClick()
         // A phone may still have the rules from an earlier run.
+        waitForText("Standard")
         compose.onAllNodesWithText("Standard").onFirst().performClick()
         waitForText("Rest days (up to 1 a week)")
         compose.onAllNodesWithText("Strict").onFirst().performClick()
@@ -254,6 +255,7 @@ class ScreensTest {
             waitForNode(hasText("2 completed"))
             press(hasText("Add time"))
             press(hasText("Custom"))
+            waitForNode(hasContentDescription("Minutes to add"))
             compose.onAllNodes(hasContentDescription("Minutes to add")).onFirst().performTextReplacement("45")
             savePicture("21-custom-time")
             press(hasText("Add") and hasClickAction())
@@ -272,6 +274,7 @@ class ScreensTest {
         waitForToday()
         compose.runOnUiThread { app.timerController.setSessionLengths(usual, 5) }
         press(hasText("$usual:00"))
+        waitForNode(hasText("$usual") and hasSetTextAction())
         compose.onAllNodes(hasText("$usual") and hasSetTextAction()).onFirst().performTextReplacement("50")
         press(hasText("Done"))
         waitForNode(hasText("50:00"))
@@ -433,7 +436,10 @@ class ScreensTest {
     }
 
     private fun click(description: String) {
-        compose.onAllNodes(hasContentDescription(description) and hasClickAction()).onFirst().performClick()
+        // The bottom bar, for one, is away while the keyboard is still closing.
+        val button = hasContentDescription(description) and hasClickAction()
+        waitForNode(button)
+        compose.onAllNodes(button).onFirst().performClick()
         compose.waitForIdle()
     }
 
