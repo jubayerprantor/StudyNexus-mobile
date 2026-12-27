@@ -1,3 +1,5 @@
+![StudyNexus: local-first study workspace](.github/assets/social-preview.png)
+
 # StudyNexus Mobile
 
 The Android companion to **[StudyNexus](https://www.studynexus.app/)**: a focus timer, roadmaps, a timetable and study statistics in one calm app. It works offline and needs no account. It opens the same backups and themes as [StudyNexus Desktop](https://github.com/jubayerprantor/StudyNexus).
